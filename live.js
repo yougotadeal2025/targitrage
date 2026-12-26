@@ -98,7 +98,7 @@
     try {
       await fb.push("tt/cmd", { do: what, arg: arg ?? null, at: Date.now() });
       toast(
-        { scan: "Starting a scan of your saved links…", refresh: "Refreshing Target prices…", prices: "Rescanning Amazon & Walmart prices…", pause: "Pausing…", resume: "Resuming…", stop: "Stopping…", clearShown: "Clearing…", clearChange: "Cleared", watch: "Updating watch…" }[what] || "Sent",
+        { scan: "Starting a scan of your saved links…", refresh: "Refreshing Target prices…", prices: "Rescanning Amazon & Walmart prices…", pause: "Pausing…", resume: "Resuming…", stop: "Stopping…", clearShown: "Clearing…", clearChange: "Cleared", watch: "Updating watch…", cart: "Adding to your Target cart (on the computer)…" }[what] || "Sent",
       );
     } catch (e) {
       toast("Couldn't send: " + e.message);
@@ -236,7 +236,7 @@
           "div",
           { className: "item" + (c.up ? " up" : " down") },
           el("div", { className: "t" }, el("b", { textContent: `${c.hit ? "🎯 " : ""}${c.up ? "▲" : "▼"} ${c.pct ? c.pct.toFixed(0) + "% " : ""}` }), c.url ? link(c.url, c.t) : c.t),
-          el("div", { className: "s", textContent: `Target ${amt(c.was)} → ${amt(c.now)}${c.list ? " · " + c.list : ""} · ${ago(c.at)}` }),
+          el("div", { className: "s", textContent: `Target ${amt(c.was)} → ${amt(c.now)}${c.ap ? " · Amazon " + amt(c.ap) : ""}${c.wp ? " · Walmart " + amt(c.wp) : ""}${c.list ? " · " + c.list : ""} · ${ago(c.at)}` }),
           el("button", { className: "chip small", textContent: "Clear", onclick: () => cmd("clearChange", c.id) }),
         ),
       );
@@ -288,6 +288,14 @@
             "div",
             { className: "chips" },
             el("button", { className: "chip small" + (d.wa ? " on" : ""), textContent: d.wa ? "👁 Watching" : "👁 Watch", onclick: () => cmd("watch", d.k) }),
+            el("button", {
+              className: "chip small" + (d.cart ? " on" : ""),
+              textContent: d.cart ? "🛒 In cart" : "🛒 Add to cart",
+              onclick: () => {
+                const q = Number(prompt("How many to add to your Target cart? (pickup at your store if in stock, otherwise shipping)", "1"));
+                if (q > 0) cmd("cart", { k: d.k, qty: Math.min(99, Math.round(q)) });
+              },
+            }),
             d.a ? link("https://www.amazon.com/dp/" + d.a, "Amazon") : null,
             d.u ? link("https://www.walmart.com/search?q=" + d.u, "Walmart") : null,
           ),
