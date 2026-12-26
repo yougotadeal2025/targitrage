@@ -27,7 +27,7 @@
     }
     return s;
   }
-  const CFG_MAPS = ["skuLinks", "costOverride", "unsellable", "shipTyped", "mappings"];
+  const CFG_MAPS = ["skuLinks", "costOverride", "unsellable", "shipTyped", "mappings", "replaced"];
   const SEP = "\u0001";
   const noMt = (v) => (v && typeof v === "object" && !Array.isArray(v) && "_mt" in v ? (({ _mt, ...r }) => r)(v) : v);
   function fromState(s) {

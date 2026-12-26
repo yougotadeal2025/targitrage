@@ -136,7 +136,7 @@ function ledgerFor(range) {
 }
 
 // ---------- views ----------
-let view = "profit",
+let view = localStorage.getItem("ttLiveAuth") ? "live" : "profit",
   pageNo = 0,
   query = { sales: "", items: "", receipts: "" };
 for (const b of document.querySelectorAll("#tabs button"))
@@ -148,12 +148,15 @@ for (const b of document.querySelectorAll("#tabs button"))
     scrollTo(0, 0);
   };
 function render() {
+  syncTabs();
   fillRange();
   $("range").hidden = !["profit", "sales", "items"].includes(view);
   paintSync();
   const v = $("view");
   v.replaceChildren();
-  if (!Object.keys(raw.orders).length && !Object.keys(raw.sales).length && view !== "add") v.append(emptyState());
+  if (view === "live") self.LiveView?.view(v);
+  else if (view === "shop") self.ShopList.view(v);
+  else if (!Object.keys(raw.orders).length && !Object.keys(raw.sales).length && view !== "add") v.append(emptyState());
   else ({ profit: viewProfit, sales: viewSales, items: viewItems, receipts: viewReceipts, add: viewAdd })[view](v);
 }
 function emptyState() {
@@ -717,6 +720,13 @@ async function syncNow(interactive) {
       setBase: (b) => DB.set("base", b),
     };
     const r = await SyncCore.syncOnce(io);
+    // AisleRunner shopping list rides along on the same sign-in
+    try {
+      await self.ShopList?.sync(token);
+      if (view === "shop") render();
+    } catch (e) {
+      console.warn("shopping list sync:", e);
+    }
     prefs.set("signedInOnce", true);
     prefs.set("pending", editVer !== startVer ? 1 : 0);
     prefs.set("lastSync", new Date().toISOString());

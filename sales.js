@@ -304,13 +304,13 @@
   }
   // sales = the lines to count (e.g. today's); history = every line you have, used for shipping averages.
   function buildLedger({ orders, sales, labels, cfg, history }) {
-    const c = { target: 22, basis: "roi", fixed: 0, useEff: true, skuLinks: {}, costOverride: {}, unsellable: {}, ...cfg };
+    const c = { target: 22, basis: "roi", fixed: 0, useEff: true, skuLinks: {}, costOverride: {}, unsellable: {}, replaced: {}, ...cfg };
     c.fee = { amazon: 15, walmart: 15, ebay: 13.6, ...(cfg?.fee || {}) };
     c.orderFee = { amazon: 0, walmart: 0, ebay: 0.4, ...(cfg?.orderFee || {}) };
     const blank = () => ({ units: 0, revenue: 0, revUnits: 0, shipCharged: 0, shipping: 0, shipUnits: 0, fees: 0, feeRevenue: 0, profit: 0, profitUnits: 0, gross: 0 });
     const rows = new Map();
     const row = (sku) => {
-      if (!rows.has(sku)) rows.set(sku, { sku, title: "", returned: 0, lost: 0, bought: 0, received: 0, spend: 0, effSpend: 0, priced: 0, orders: new Set(), stores: new Set(), noSku: false, sold: Object.fromEntries(MARKETS.map((m) => [m, blank()])), aliases: new Set(), refs: [], recovered: 0, recLines: 0 });
+      if (!rows.has(sku)) rows.set(sku, { sku, title: "", returned: 0, lost: 0, notBack: 0, replaced: 0, bought: 0, received: 0, spend: 0, effSpend: 0, priced: 0, orders: new Set(), stores: new Set(), noSku: false, sold: Object.fromEntries(MARKETS.map((m) => [m, blank()])), aliases: new Set(), refs: [], recovered: 0, recLines: 0 });
       return rows.get(sku);
     };
     const mkOf = (l) => (MARKETS.includes(l.market) ? l.market : "amazon");
@@ -447,7 +447,10 @@
       if (l.kind === "refund") {
         // refunds count in profit (by order), not in units sold or average price; sellable returns go back to stock
         r.returned += l.returned || 0;
-        if (c.unsellable[l.key]) r.lost += l.returned || 1;
+        // only units that actually came back can be lost (a money-only refund has none)
+        // unsellable[key]: true = came back but can't be sold, "lost" = never came back
+        if (c.unsellable[l.key]) r.lost += l.returned || 0;
+        if (c.unsellable[l.key] === "lost") r.notBack += l.returned || 0;
         continue;
       }
       const m = r.sold[mkOf(l)];
@@ -516,11 +519,11 @@
         // your shelf, so its cost comes back (negative cost of goods). An unsellable one doesn't: the
         // cost stays lost, and that's the whole difference.
         const isRefund = l.kind === "refund";
-        const lostUnits = isRefund && c.unsellable[l.key] ? l.returned || 1 : 0;
+        const lostUnits = isRefund && c.unsellable[l.key] ? l.returned || 0 : 0;
         const backUnits = isRefund && !lostUnits ? l.returned || 0 : 0;
         const cogs = isRefund ? (backUnits && cs.cost != null ? -cs.cost * backUnits : 0) : extra ? 0 : cs.cost == null ? null : cs.cost * l.qty;
         const profit = l.revenue == null || cogs == null ? null : g - fee - ship - other - cogs;
-        o.items.push({ fba: !!l.fba, kind: l.kind || "sale", key: l.key, unsellable: !!lostUnits, lostCost: lostUnits && cs.cost != null ? cs.cost * lostUnits : 0, reason: l.status || "", returned: l.returned || 0, sku: sku || (l.kind === "refund" ? skuByOrder.get(normOrder(l.orderId)) || "" : ""), title: String(l.title || (l.kind === "refund" ? titleByOrder.get(normOrder(l.orderId)) : "") || "").replace(/^TITLE: /, ""), qty: l.qty, sale: l.revenue, shipCharged: l.shipCharged || 0, fee, ship, cogs, cost: cs.cost, profit });
+        o.items.push({ fba: !!l.fba, kind: l.kind || "sale", key: l.key, unsellable: !!c.unsellable[l.key] && c.unsellable[l.key] !== "lost", notReturned: c.unsellable[l.key] === "lost", lostCost: lostUnits && cs.cost != null ? cs.cost * lostUnits : 0, reason: l.status || "", returned: l.returned || 0, sku: sku || (l.kind === "refund" ? skuByOrder.get(normOrder(l.orderId)) || "" : ""), title: String(l.title || (l.kind === "refund" ? titleByOrder.get(normOrder(l.orderId)) : "") || "").replace(/^TITLE: /, ""), qty: l.qty, sale: l.revenue, shipCharged: l.shipCharged || 0, fee, ship, cogs, cost: cs.cost, profit });
         o.units += l.qty;
         o.sale += l.revenue || 0;
         o.shipCharged += l.shipCharged || 0;
@@ -538,6 +541,29 @@
         // money recovered: what the sale brought back after fees and your shipping (refunds take it back)
         const rr = rows.get(sku);
         if (rr && !isCharges && l.kind !== "orderfee") ((rr.recovered += g - fee - ship), rr.recLines++);
+      }
+      // a replacement you sent for this order: one more unit out of stock, its cost and shipping on this order
+      const rep = !isCharges && c.replaced[normOrder(o.orderId)];
+      const repQty = rep ? Number(typeof rep === "object" ? rep.qty : rep) || 0 : 0;
+      if (repQty > 0) {
+        const sl = saleLines[0] || lines[0];
+        const sku = c.skuLinks[sl.sku] || sl.sku || skuByOrder.get(normOrder(o.orderId)) || "";
+        const cs = costOf.get(sku) || { cost: null, shipUnit: globalShip };
+        const typedShip = typeof rep === "object" && rep.ship != null && rep.ship !== "" ? Number(rep.ship) : null;
+        const ship = typedShip != null ? typedShip : (cs.shipUnit || 0) * repQty;
+        const cogs = cs.cost == null ? null : cs.cost * repQty;
+        o.items.push({ kind: "replacement", key: "rep|" + normOrder(o.orderId), sku, title: String(sl.title || titleByOrder.get(normOrder(o.orderId)) || "").replace(/^TITLE: /, ""), qty: repQty, sale: 0, shipCharged: 0, fee: 0, ship, shipEstimated: typedShip == null, cogs, cost: cs.cost, profit: cogs == null ? null : -ship - cogs });
+        o.replaced = repQty;
+        o.shipping += ship;
+        if (cogs == null) o.missingCost = true;
+        else o.cogs += cogs;
+        const rr = rows.get(sku);
+        if (rr) {
+          rr.replaced += repQty;
+          const m = rr.sold[mk];
+          if (m && cogs != null) m.profit -= ship + cogs;
+          if (!isCharges) rr.recovered -= ship;
+        }
       }
       if (isCharges) ((o.orderId = "Account fees"), (o.date = lines[0].date));
       if (!o.missingCost) {
@@ -589,7 +615,7 @@
       out.push({
         refs: r.refs, recovered: r2(r.recovered), hasSales: r.recLines > 0, soldTitleShow: r.soldTitle || "",
         sku: r.sku, noSku: r.noSku, orders: r.orders.size, stores: [...r.stores], listed: r.priced ? r.spend / r.priced : null, spent: r.effSpend, lostTransit: r.lostTransit || 0, aliases: [...r.aliases], title: r.title, bought: r.bought, received: r.received, spend: r2(r.spend),
-        cost, costSource, soldTotal, netSold: soldTotal - r.returned, returned: r.returned, lost: r.lost, left: r.bought - soldTotal + r.returned - r.lost, per,
+        cost, costSource, soldTotal, netSold: soldTotal - r.returned, returned: r.returned, lost: r.lost, notBack: r.notBack, replaced: r.replaced, left: r.bought - soldTotal + r.returned - r.lost - r.replaced, per,
         shipAvg,
         profitPerUnit: profitUnits ? totalProfit / profitUnits : null,
         totalProfit: profitUnits ? r2(totalProfit) : null, roi, margin,

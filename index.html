@@ -20,10 +20,12 @@
 </header>
 <main id="view"></main>
 <nav id="tabs">
+  <button data-v="live"><span>⚡</span>Live</button>
   <button data-v="profit" class="on"><span>💰</span>Profit</button>
-  <button data-v="sales"><span>🧾</span>Sales</button>
+  <button data-v="sales"><span>📈</span>Sales</button>
   <button data-v="items"><span>📦</span>Items</button>
-  <button data-v="receipts"><span>🛒</span>Receipts</button>
+  <button data-v="receipts"><span>🧾</span>Receipts</button>
+  <button data-v="shop"><span>🛒</span>Shopping</button>
   <button data-v="add"><span>＋</span>Add</button>
 </nav>
 <div id="sheet" hidden><div class="sheetBox"><button id="sheetClose" aria-label="Close">✕</button><div id="sheetBody"></div></div></div>
@@ -37,7 +39,11 @@
 <script src="email.js"></script>
 <script src="receipt-read.js"></script>
 <script src="sync-core.js"></script>
+<script src="fb-core.js"></script>
+<script src="ar-sync.js"></script>
 <script src="app.js"></script>
+<script src="live.js"></script>
 <script src="scan.js"></script>
+<script src="shopping.js"></script>
 </body>
 </html>

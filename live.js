@@ -1,0 +1,359 @@
+// ⚡ Live: what Targitrage on your computer is doing right now, through your own Firebase database.
+// Scan status with controls, 🔔 price changes, deals (results) and 🎯 Costco buy-price hits, updated the
+// moment the computer saves them. Alerts arrive by web push even when the app is closed.
+(() => {
+  const LS = "ttLiveAuth";
+  const keep = {
+    get: async () => {
+      try {
+        return JSON.parse(localStorage.getItem(LS) || "null");
+      } catch {
+        return null;
+      }
+    },
+    set: async (v) => (v ? localStorage.setItem(LS, JSON.stringify(v)) : localStorage.removeItem(LS)),
+  };
+  let fb = null,
+    tree = {},
+    state = "off", // off | live | offline
+    stateErr = "",
+    stop = null,
+    sub = prefs.get("liveSub", "changes"),
+    q = "",
+    cat = "",
+    inStock = prefs.get("liveInStock", false),
+    sort = "roi",
+    saveT = null,
+    paintT = null,
+    host = null;
+  const cfg = () => ({ db: prefs.get("liveDb", ""), apiKey: prefs.get("liveKey", ""), authBase: prefs.get("liveAuthBase") || undefined, tokenBase: prefs.get("liveTokenBase") || undefined });
+  const configured = () => /^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost)[:/])/.test(cfg().db) && !!cfg().apiKey;
+
+  DB.get("live").then((t) => {
+    if (t && !Object.keys(tree).length) tree = t;
+    paintSoon();
+  });
+
+  function connect() {
+    stop?.();
+    stop = null;
+    if (!configured()) return (state = "off");
+    try {
+      fb = FBCore.make(cfg(), keep);
+    } catch (e) {
+      stateErr = e.message;
+      return (state = "off");
+    }
+    keep.get().then((a) => {
+      if (!a?.refreshToken) return ((state = "off"), paintSoon());
+      stop = fb.stream(
+        "tt",
+        (kind, path, data) => {
+          tree = FBCore.apply(tree, path, data, kind === "patch") || {};
+          paintSoon();
+          clearTimeout(saveT);
+          saveT = setTimeout(() => DB.set("live", tree), 2000);
+        },
+        (s, e) => {
+          state = s;
+          stateErr = e ? e.message : "";
+          paintSoon();
+        },
+      );
+    });
+  }
+
+  // Google sign-in (with your email, so Firebase knows it's you) → Firebase sign-in that renews itself.
+  async function signIn() {
+    const clientId = prefs.get("clientId");
+    if (!clientId) throw new Error("Add your Google client ID first (paste the setup code from the computer).");
+    await loadGis();
+    const access = await new Promise((ok, bad) => {
+      const tc = google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: "openid email https://www.googleapis.com/auth/drive.appdata",
+        callback: (r) => (r.error ? bad(new Error("Google sign-in: " + r.error)) : ok(r.access_token)),
+        error_callback: (e) => bad(new Error("Google sign-in closed" + (e?.type ? ` (${e.type})` : ""))),
+      });
+      tc.requestAccessToken({ prompt: "consent" });
+    });
+    fb = FBCore.make(cfg(), keep);
+    const who = await fb.signInWithGoogle(access);
+    toast("Live: signed in as " + (who.email || "you"));
+    connect();
+  }
+
+  function useCode(text) {
+    const m = String(text || "").trim().match(/^TTLIVE:([A-Za-z0-9+/=]+)$/);
+    if (!m) throw new Error("That isn't a Targitrage setup code (it starts with TTLIVE:).");
+    const c = JSON.parse(atob(m[1]));
+    if (c.db) prefs.set("liveDb", c.db);
+    if (c.apiKey) prefs.set("liveKey", c.apiKey);
+    if (c.clientId) prefs.set("clientId", c.clientId);
+  }
+
+  // ---- commands ----
+  async function cmd(what, arg) {
+    if (!fb) return toast("Not connected");
+    try {
+      await fb.push("tt/cmd", { do: what, arg: arg ?? null, at: Date.now() });
+      toast(
+        { scan: "Starting a scan of your saved links…", refresh: "Refreshing Target prices…", prices: "Rescanning Amazon & Walmart prices…", pause: "Pausing…", resume: "Resuming…", stop: "Stopping…", clearShown: "Clearing…", clearChange: "Cleared", watch: "Updating watch…" }[what] || "Sent",
+      );
+    } catch (e) {
+      toast("Couldn't send: " + e.message);
+    }
+  }
+
+  // ---- phone alerts ----
+  const unb64u = (s) => {
+    s = String(s).replace(/-/g, "+").replace(/_/g, "/");
+    return Uint8Array.from(atob(s + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+  };
+  async function alertsOn() {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) throw new Error(/iPhone|iPad/.test(navigator.userAgent) ? "On iPhone, add the app to your Home Screen first (Share → Add to Home Screen), open it from there, then turn alerts on." : "This browser can't receive alerts.");
+    const vapid = tree.push?.vapid;
+    if (!vapid) throw new Error("Your computer hasn't set up alerts yet: open Targitrage there (📱 Live) and try again in a minute.");
+    if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications are blocked for this app in your phone's settings.");
+    const reg = await navigator.serviceWorker.ready;
+    let s = await reg.pushManager.getSubscription();
+    const want = unb64u(vapid);
+    if (s && s.options?.applicationServerKey && new Uint8Array(s.options.applicationServerKey).join() !== want.join()) {
+      await s.unsubscribe();
+      s = null;
+    }
+    if (!s) s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
+    const j = s.toJSON();
+    const id = FBCore.keyOf(j.endpoint.slice(-40));
+    await fb.put("tt/push/subs/" + id, { endpoint: j.endpoint, keys: j.keys, ua: navigator.userAgent.slice(0, 120), at: Date.now() });
+    prefs.set("livePushId", id);
+    toast("🔔 Alerts on for this phone");
+  }
+  async function alertsOff() {
+    const reg = await navigator.serviceWorker.ready;
+    const s = await reg.pushManager.getSubscription();
+    if (s) await s.unsubscribe();
+    const id = prefs.get("livePushId");
+    if (id && fb) await fb.del("tt/push/subs/" + id).catch(() => {});
+    prefs.set("livePushId", "");
+    toast("Alerts off for this phone");
+  }
+
+  // ---- drawing ----
+  const ago = (t) => {
+    if (!t) return "";
+    const s = Math.round((Date.now() - (typeof t === "number" ? t : new Date(t).getTime())) / 1000);
+    return s < 60 ? "now" : s < 3600 ? Math.round(s / 60) + "m" : s < 86400 ? Math.round(s / 3600) + "h" : Math.round(s / 86400) + "d";
+  };
+  const amt = (n) => (n == null ? "—" : money(n));
+  const link = (href, text) => (href ? el("a", { href, target: "_blank", rel: "noopener", textContent: text }) : null);
+  function paintSoon() {
+    clearTimeout(paintT);
+    paintT = setTimeout(() => host?.isConnected && view(host), 120);
+    const n = Object.values(tree.changes || {}).filter((c) => !c.up).length + Object.keys(tree.costco || {}).length;
+    const b = document.querySelector('#tabs button[data-v="live"] span');
+    if (b) b.dataset.n = n ? (n > 99 ? "99+" : n) : "";
+  }
+
+  function setupCard() {
+    const code = el("textarea", { rows: 2, placeholder: "Paste the setup code from the computer (Targitrage → 📱 Phone → Copy phone setup code)" });
+    const db = el("input", { value: prefs.get("liveDb", ""), placeholder: "https://your-project-default-rtdb.firebaseio.com" });
+    const key = el("input", { value: prefs.get("liveKey", ""), placeholder: "Firebase web API key (AIza…)" });
+    return el(
+      "div",
+      { className: "card" },
+      el("h3", { textContent: "⚡ Live from your computer" }),
+      el("p", { className: "muted small", textContent: "See scans, price changes and deals the moment Targitrage finds them, get alerts, and start or stop scans from here. Set it up on the computer first (SETUP-LIVE.md), then paste the setup code." }),
+      el("div", { className: "form" }, code, el("details", {}, el("summary", { textContent: "or type the settings" }), db, key)),
+      stateErr ? el("p", { className: "bad small", textContent: stateErr }) : null,
+      el("button", {
+        className: "primary",
+        textContent: "Save & sign in with Google",
+        onclick: async () => {
+          try {
+            if (code.value.trim()) useCode(code.value);
+            else {
+              prefs.set("liveDb", db.value.trim().replace(/\/+$/, ""));
+              prefs.set("liveKey", key.value.trim());
+            }
+            if (!configured()) throw new Error("Paste the setup code (or fill in both settings).");
+            await signIn();
+          } catch (e) {
+            stateErr = e.message;
+            toast(e.message, 6000);
+            view(host);
+          }
+        },
+      }),
+    );
+  }
+
+  function statusCard() {
+    const st = tree.status || {};
+    const seenAgo = st.seen ? Date.now() - st.seen : Infinity;
+    const online = seenAgo < 150e3;
+    const pageOpen = st.page && Date.now() - (st.at || 0) < 120e3;
+    const busy = online && pageOpen && st.busy;
+    const line = !online ? `💤 Computer offline${st.seen ? " · last seen " + ago(st.seen) + " ago" : ""}` : busy ? (st.paused ? "⏸ Paused" : "🔄 Running") : "✅ Computer on · idle";
+    const b = (label, what, on = true, cls = "") => el("button", { className: "chip " + cls, textContent: label, disabled: !on, onclick: () => cmd(what) });
+    return el(
+      "div",
+      { className: "card liveStatus" },
+      el("div", { className: "lrow between" }, el("b", { textContent: line }), el("span", { className: "muted small", textContent: state === "live" ? "● live" : state === "offline" ? "○ reconnecting…" : "" })),
+      busy || st.text ? el("p", { className: "small", textContent: st.text || "" }) : null,
+      st.queue ? el("p", { className: "muted small", textContent: `${st.queue} saved link${st.queue === 1 ? "" : "s"} waiting` }) : null,
+      el(
+        "div",
+        { className: "chips" },
+        b("▶ Scan saved links", "scan", !busy),
+        busy && !st.paused ? b("⏸ Pause", "pause") : null,
+        busy && st.paused ? b("▶ Resume", "resume") : null,
+        busy ? b("■ Stop", "stop", true, "danger") : null,
+        b("↻ Target prices", "refresh", !busy),
+        b("$ Amazon/Walmart", "prices", !busy),
+      ),
+      !online ? el("p", { className: "muted small", textContent: "Commands wait until the computer is back on (Chrome open)." }) : null,
+    );
+  }
+
+  function changesList() {
+    const list = Object.values(tree.changes || {}).sort((a, b) => (b.shown || 0) - (a.shown || 0) || (a.up || 0) - (b.up || 0) || b.pct - a.pct);
+    const info = tree.info || {};
+    const out = el("div", {});
+    const waiting = Math.max(0, (info.changes || 0) - (info.changesShown || 0));
+    out.append(
+      el(
+        "div",
+        { className: "lrow between" },
+        el("span", { className: "muted small", textContent: `${info.changesShown || list.length} shown${waiting ? ` · ${waiting} waiting` : ""}` }),
+        list.length ? el("button", { className: "chip", textContent: "Clear these, show next", onclick: () => cmd("clearShown") }) : null,
+      ),
+    );
+    if (!list.length) out.append(el("p", { className: "muted", textContent: "No price changes yet. They show up here while scans run." }));
+    for (const c of list)
+      out.append(
+        el(
+          "div",
+          { className: "item" + (c.up ? " up" : " down") },
+          el("div", { className: "t" }, el("b", { textContent: `${c.hit ? "🎯 " : ""}${c.up ? "▲" : "▼"} ${c.pct ? c.pct.toFixed(0) + "% " : ""}` }), c.url ? link(c.url, c.t) : c.t),
+          el("div", { className: "s", textContent: `Target ${amt(c.was)} → ${amt(c.now)}${c.list ? " · " + c.list : ""} · ${ago(c.at)}` }),
+          el("button", { className: "chip small", textContent: "Clear", onclick: () => cmd("clearChange", c.id) }),
+        ),
+      );
+    return out;
+  }
+
+  function dealsList() {
+    const all = Object.entries(tree.deals || {}).map(([k, d]) => ({ k, ...d }));
+    const cats = Object.entries(tree.info?.categories || {})
+      .map(([k, n]) => [decodeURIComponent(k.replace(/%(?![0-9A-F]{2})/g, "%25")), n])
+      .sort((a, b) => b[1] - a[1]);
+    const ws = words(q);
+    let list = all.filter((d) => (!cat || d.cat === cat) && (!inStock || d.ins) && (!ws.length || hayMatch(norm([d.t, d.u, d.tc, d.a, d.br, d.cat].join(" ")), ws)));
+    const roi = (d) => Math.max(d.ra ?? -1e9, d.rw ?? -1e9),
+      prof = (d) => Math.max(d.pa ?? -1e9, d.pw ?? -1e9);
+    list.sort((a, b) => (b.h || 0) - (a.h || 0) || (sort === "profit" ? prof(b) - prof(a) : sort === "new" ? (b.nw || 0) - (a.nw || 0) || roi(b) - roi(a) : roi(b) - roi(a)));
+    const search = el("input", { type: "search", value: q, placeholder: "Search title, UPC, TCIN, ASIN, brand" });
+    search.oninput = () => {
+      q = search.value;
+      clearTimeout(search._t);
+      search._t = setTimeout(() => {
+        view(host);
+        host.querySelector("input[type=search]")?.focus();
+      }, 300);
+    };
+    const pick = el("select", {}, el("option", { value: "", textContent: `All categories (${all.length})` }), ...cats.map(([c, n]) => el("option", { value: c, textContent: `${c} (${n})`, selected: c === cat })));
+    pick.onchange = () => ((cat = pick.value), view(host));
+    const so = el("select", {}, ...[["roi", "Best ROI"], ["profit", "Most profit"], ["new", "New first"]].map(([v, t]) => el("option", { value: v, textContent: t, selected: v === sort })));
+    so.onchange = () => ((sort = so.value), view(host));
+    const box = el("input", { type: "checkbox", checked: inStock });
+    box.onchange = () => ((inStock = box.checked), prefs.set("liveInStock", inStock), view(host));
+    const nIn = all.filter((d) => d.ins).length;
+    const out = el(
+      "div",
+      {},
+      el("div", { className: "form liveFilters" }, search, el("div", { className: "lrow" }, cats.length ? pick : null, so), el("label", { className: "lrow small" }, box, `In stock at my store (${nIn})`)),
+    );
+    out.append(el("p", { className: "muted small", textContent: `${list.length.toLocaleString()} shown${tree.info?.deals > all.length ? ` · best ${all.length} of ${tree.info.deals.toLocaleString()} results` : ""}` }));
+    for (const d of list.slice(0, 200)) {
+      const mk = (name, p, pr, r) => (p ? `${name} ${amt(p)}${pr != null ? ` · ${pr >= 0 ? "+" : ""}${money(pr)}` : ""}${r != null ? ` (${r.toFixed(0)}%)` : ""}` : null);
+      out.append(
+        el(
+          "div",
+          { className: "item" + (d.h ? " hit" : "") },
+          el("div", { className: "t" }, el("span", { textContent: (d.h ? "🎯 " : "") + (d.nw ? "🆕 " : "") }), d.url ? link(d.url, d.t) : d.t),
+          el("div", { className: "s", textContent: [`Cost ${amt(d.c)}`, mk("Amazon", d.ap, d.pa, d.ra), mk("Walmart", d.wp, d.pw, d.rw)].filter(Boolean).join(" · ") }),
+          el("div", { className: "s muted", textContent: [d.cat, d.st, d.sal ? "sales " + d.sal : "", d.seen ? "✓ " + ago(d.seen) + " ago" : ""].filter(Boolean).join(" · ") }),
+          el(
+            "div",
+            { className: "chips" },
+            el("button", { className: "chip small" + (d.wa ? " on" : ""), textContent: d.wa ? "👁 Watching" : "👁 Watch", onclick: () => cmd("watch", d.k) }),
+            d.a ? link("https://www.amazon.com/dp/" + d.a, "Amazon") : null,
+            d.u ? link("https://www.walmart.com/search?q=" + d.u, "Walmart") : null,
+          ),
+        ),
+      );
+    }
+    if (list.length > 200) out.append(el("p", { className: "muted small", textContent: "Showing the first 200: search or pick a category to narrow it down." }));
+    return out;
+  }
+
+  function costcoList() {
+    const list = Object.values(tree.costco || {}).sort((a, b) => a.price / a.want - b.price / b.want);
+    if (!list.length) return el("p", { className: "muted", textContent: "No Costco items at your buy price right now. Set a 🎯 price on items in Warehouse Wizard or Costco saved items on the computer." });
+    return el(
+      "div",
+      {},
+      ...list.map((c) => el("div", { className: "item hit" }, el("div", { className: "t" }, "🎯 ", c.url ? link(c.url, c.t) : c.t), el("div", { className: "s", textContent: `${amt(c.price)} · your price ${amt(c.want)} · ${c.src}` }))),
+    );
+  }
+
+  function view(v) {
+    host = v;
+    v.replaceChildren();
+    if (!configured() || !localStorage.getItem(LS)) {
+      v.append(setupCard());
+      if (Object.keys(tree).length) v.append(el("p", { className: "muted small", textContent: "Showing what this phone saw last time." }));
+      else return;
+    } else if (!stop) connect();
+    v.append(statusCard());
+    const nCh = Object.keys(tree.changes || {}).length,
+      nDe = Object.keys(tree.deals || {}).length,
+      nCo = Object.keys(tree.costco || {}).length;
+    const seg = el(
+      "div",
+      { className: "seg" },
+      ...[["changes", `🔔 Changes ${nCh || ""}`], ["deals", `💲 Deals ${nDe || ""}`], ["costco", `🎯 Costco ${nCo || ""}`]].map(([id, t]) =>
+        el("button", { className: sub === id ? "on" : "", textContent: t, onclick: () => ((sub = id), prefs.set("liveSub", id), view(v)) }),
+      ),
+    );
+    v.append(seg, sub === "deals" ? dealsList() : sub === "costco" ? costcoList() : changesList());
+    const pushOn = !!prefs.get("livePushId");
+    v.append(
+      el(
+        "div",
+        { className: "card" },
+        el("div", { className: "lrow between" }, el("b", { textContent: pushOn ? "🔔 Alerts on for this phone" : "🔕 Alerts off" }), el("button", { className: "chip", textContent: pushOn ? "Turn off" : "Turn on alerts", onclick: () => (pushOn ? alertsOff() : alertsOn()).then(() => view(v), (e) => toast(e.message, 7000)) })),
+        el("p", { className: "muted small", textContent: "Price drops, 🎯 Ready to buy and 🎯 Costco hits, even with the app closed. Choose which on the computer (📱 Phone)." }),
+        el("button", {
+          className: "linkish small",
+          textContent: "Live settings / sign out",
+          onclick: () => {
+            if (!confirm("Sign out of live on this phone? (Your settings stay, sign in again any time.)")) return;
+            stop?.();
+            stop = null;
+            keep.set(null);
+            state = "off";
+            view(v);
+          },
+        }),
+      ),
+    );
+  }
+
+  // open on the right screen when an alert is tapped
+  if (new URLSearchParams(location.search).get("v") === "live") setTimeout(() => document.querySelector('#tabs button[data-v="live"]')?.click(), 0);
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && configured() && state !== "live" && connect());
+  if (configured()) connect();
+  self.LiveView = { view, connect, useCode, _tree: () => tree };
+})();
