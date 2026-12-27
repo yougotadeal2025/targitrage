@@ -316,6 +316,46 @@
     );
   }
 
+  function ordersList() {
+    const list = Object.values(tree.orders || {}).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    const oi = tree.info?.orders || {};
+    const out = el("div", {});
+    const today = list.filter((o) => new Date(o.at).toDateString() === new Date().toDateString());
+    const sum = (arr, f) => arr.reduce((s, o) => s + (Number(f(o)) || 0), 0);
+    out.append(
+      el(
+        "div",
+        { className: "lrow between" },
+        el("span", { className: "muted small", textContent: `Today: ${today.length} order${today.length === 1 ? "" : "s"} · ${money(sum(today, (o) => o.total))}` + (today.some((o) => o.profit != null) ? ` · est. profit ${money(sum(today, (o) => o.profit))}` : "") }),
+        el("span", { className: "muted small", textContent: oi.at ? "checked " + ago(oi.at) + " ago" : "" }),
+      ),
+    );
+    if (oi.error) out.append(el("p", { className: "bad small", textContent: "⚠ " + oi.error }));
+    if (!list.length) out.append(el("p", { className: "muted", textContent: oi.at ? "No orders in the last day." : "Turn on 🛒 New orders on the computer (📱 Phone → New orders) and stay signed in to Veeqo there." }));
+    for (const o of list) {
+      const items = o.it || [];
+      const first = items[0] || {};
+      const by = o.by && !o.fba ? " · ship by " + new Date(o.by).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "";
+      out.append(
+        el(
+          "div",
+          { className: "item" },
+          el("div", { className: "t" }, el("b", { textContent: `${o.mk}${o.fba ? " FBA" : ""} ` }), first.t || o.n),
+          el("div", { className: "s", textContent: items.map((it) => `${it.q}× ${amt(it.p)} ${it.sku}`).join(" · ") + by }),
+          el("div", {
+            className: "s " + (o.profit == null ? "muted" : o.profit >= 0 ? "pos" : "bad"),
+            textContent:
+              o.profit == null
+                ? "No receipt cost for this SKU yet"
+                : `Est. profit ${money(o.profit)} · cost ${amt(o.cost)} · fees ${amt(o.fees)}${o.label ? " · label ~" + amt(o.label) : ""}`,
+          }),
+          el("div", { className: "s muted", textContent: `${o.n} · ${ago(o.at)} ago` }),
+        ),
+      );
+    }
+    return out;
+  }
+
   function view(v) {
     host = v;
     v.replaceChildren();
@@ -327,22 +367,23 @@
     v.append(statusCard());
     const nCh = Object.keys(tree.changes || {}).length,
       nDe = Object.keys(tree.deals || {}).length,
-      nCo = Object.keys(tree.costco || {}).length;
+      nCo = Object.keys(tree.costco || {}).length,
+      nOr = Object.values(tree.orders || {}).filter((o) => new Date(o.at).toDateString() === new Date().toDateString()).length;
     const seg = el(
       "div",
       { className: "seg" },
-      ...[["changes", `🔔 Changes ${nCh || ""}`], ["deals", `💲 Deals ${nDe || ""}`], ["costco", `🎯 Costco ${nCo || ""}`]].map(([id, t]) =>
+      ...[["changes", `🔔 Changes ${nCh || ""}`], ["deals", `💲 Deals ${nDe || ""}`], ["costco", `🎯 Costco ${nCo || ""}`], ["orders", `🛒 Orders ${nOr || ""}`]].map(([id, t]) =>
         el("button", { className: sub === id ? "on" : "", textContent: t, onclick: () => ((sub = id), prefs.set("liveSub", id), view(v)) }),
       ),
     );
-    v.append(seg, sub === "deals" ? dealsList() : sub === "costco" ? costcoList() : changesList());
+    v.append(seg, sub === "deals" ? dealsList() : sub === "costco" ? costcoList() : sub === "orders" ? ordersList() : changesList());
     const pushOn = !!prefs.get("livePushId");
     v.append(
       el(
         "div",
         { className: "card" },
         el("div", { className: "lrow between" }, el("b", { textContent: pushOn ? "🔔 Alerts on for this phone" : "🔕 Alerts off" }), el("button", { className: "chip", textContent: pushOn ? "Turn off" : "Turn on alerts", onclick: () => (pushOn ? alertsOff() : alertsOn()).then(() => view(v), (e) => toast(e.message, 7000)) })),
-        el("p", { className: "muted small", textContent: "Price drops, 🎯 Ready to buy and 🎯 Costco hits, even with the app closed. Choose which on the computer (📱 Phone)." }),
+        el("p", { className: "muted small", textContent: "Price drops, 🎯 Ready to buy, 🎯 Costco hits and 🛒 new orders, even with the app closed. Choose which on the computer (📱 Phone)." }),
         el("button", {
           className: "linkish small",
           textContent: "Live settings / sign out",
@@ -360,7 +401,9 @@
   }
 
   // open on the right screen when an alert is tapped
-  if (new URLSearchParams(location.search).get("v") === "live") setTimeout(() => document.querySelector('#tabs button[data-v="live"]')?.click(), 0);
+  const qs = new URLSearchParams(location.search);
+  if (qs.get("s") && ["changes", "deals", "costco", "orders"].includes(qs.get("s"))) (sub = qs.get("s")), prefs.set("liveSub", sub);
+  if (qs.get("v") === "live") setTimeout(() => document.querySelector('#tabs button[data-v="live"]')?.click(), 0);
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && configured() && state !== "live" && connect());
   if (configured()) connect();
   self.LiveView = { view, connect, useCode, _tree: () => tree };
