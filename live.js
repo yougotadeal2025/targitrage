@@ -98,7 +98,7 @@
     try {
       await fb.push("tt/cmd", { do: what, arg: arg ?? null, at: Date.now() });
       toast(
-        { scan: "Starting a scan of your saved links…", refresh: "Refreshing Target prices…", prices: "Rescanning Amazon & Walmart prices…", pause: "Pausing…", resume: "Resuming…", stop: "Stopping…", clearShown: "Clearing…", clearChange: "Cleared", watch: "Updating watch…", cart: "Adding to your Target cart (on the computer)…" }[what] || "Sent",
+        { hdPause: "Pausing Home Depot…", hdResume: "Resuming Home Depot…", hdStop: "Stopping Home Depot…", hdSearch: "Starting the brand check on the computer…", hdCheck: "Checking on the computer…", scan: "Starting a scan of your saved links…", refresh: "Refreshing Target prices…", prices: "Rescanning Amazon & Walmart prices…", pause: "Pausing…", resume: "Resuming…", stop: "Stopping…", clearShown: "Clearing…", clearChange: "Cleared", watch: "Updating watch…", cart: "Adding to your Target cart (on the computer)…" }[what] || "Sent",
       );
     } catch (e) {
       toast("Couldn't send: " + e.message);
@@ -356,6 +356,114 @@
     return out;
   }
 
+
+  // ---- 🏠 Home Depot (from Targitrage on the computer) ----
+  let hdBrand = prefs.get("liveHdBrand", ""),
+    hdSub = prefs.get("liveHdSub", "finds");
+  const hdLink = (id, u, st) => `https://www.homedepot.com${u && u.startsWith("/") ? u : "/p/" + id}${st ? "?store=" + st : ""}`;
+  const isBogo = (p) => /buy\s*\d+[^,]*get|\bbogo\b|b\dg\d|buy\s+more|save\s+more|when you buy|free\s+(tool|battery|item)/i.test(p || "");
+  const promoTag = (p) => (p ? el("span", { className: "tag " + (isBogo(p) ? "bad" : ""), textContent: "🏷 " + p }) : null);
+  function hdList() {
+    const info = tree.hdInfo || {},
+      st = info.status || {};
+    const out = el("div", {});
+    if (!info.brands && !Object.keys(tree.hdItems || {}).length) {
+      out.append(el("p", { className: "muted", textContent: "Nothing from Home Depot prices yet. Open HD prices on the computer (🧰 Tools → HD prices), add items or a brand, and it shows up here." }));
+      return out;
+    }
+    const run = /running|paused/.test(st.state || "");
+    const eta = st.eta ? (st.eta > 3600 ? (st.eta / 3600).toFixed(1) + " h left" : Math.max(1, Math.round(st.eta / 60)) + " min left") : "";
+    const pct = st.total ? Math.round((100 * st.done) / st.total) : 0;
+    out.append(
+      el(
+        "div",
+        { className: "card" },
+        el("b", { textContent: run ? (st.state === "paused" ? "⏸ Paused" : "🔄 Checking") : st.state === "partial" ? "⚠ Partly done" : st.state ? "✅ " + (st.state === "stopped" ? "Stopped" : "Done") : "Idle" }),
+        st.msg ? el("p", { className: "small", textContent: st.msg }) : null,
+        run && st.total ? el("p", { className: "muted small", textContent: `${st.done.toLocaleString()} of ${st.total.toLocaleString()} stores (${pct}%)${eta ? " · " + eta : ""}` }) : null,
+        el(
+          "div",
+          { className: "chips" },
+          run && st.state !== "paused" ? el("button", { className: "chip", textContent: "⏸ Pause", onclick: () => cmd("hdPause") }) : null,
+          run && st.state === "paused" ? el("button", { className: "chip", textContent: "▶ Resume", onclick: () => cmd("hdResume") }) : null,
+          run ? el("button", { className: "chip danger", textContent: "■ Stop", onclick: () => cmd("hdStop") }) : null,
+          !run && info.nItems ? el("button", { className: "chip", textContent: `▶ Check my ${info.nItems} items`, onclick: () => cmd("hdCheck", { ids: "all" }) }) : null,
+        ),
+      ),
+    );
+    const seg = el(
+      "div",
+      { className: "seg" },
+      ...[["finds", "🏷 Brand finds"], ["items", `📦 My items ${Object.keys(tree.hdItems || {}).length || ""}`], ["repeat", "🏆 Repeat deals"]].map(([id, t]) =>
+        el("button", { className: hdSub === id ? "on" : "", textContent: t, onclick: () => ((hdSub = id), prefs.set("liveHdSub", id), view(host)) }),
+      ),
+    );
+    out.append(seg);
+    if (hdSub === "items") {
+      const list = Object.values(tree.hdItems || {}).sort((a, b) => (b.mid && b.lo ? (b.mid - b.lo) / b.mid : 0) - (a.mid && a.lo ? (a.mid - a.lo) / a.mid : 0));
+      if (!list.length) out.append(el("p", { className: "muted", textContent: "No items yet." }));
+      for (const it of list)
+        out.append(
+          el(
+            "div",
+            { className: "item" },
+            el("div", { className: "t" }, it.rep ? "🏆 " : "", link(hdLink(it.id, it.u, it.st), it.t), " ", promoTag(it.promo)),
+            el("div", { className: "s", textContent: it.n ? `Lowest ${amt(it.lo)} · typical ${amt(it.mid)} · highest ${amt(it.hi)} · ${it.n} stores` : "Not checked yet" }),
+            it.at ? el("div", { className: "s muted", textContent: "Cheapest at " + it.at }) : null,
+          ),
+        );
+      return out;
+    }
+    if (hdSub === "repeat") {
+      const list = Object.values(tree.hdRepeat || {}).sort((a, b) => b.n - a.n);
+      if (!list.length) out.append(el("p", { className: "muted", textContent: "No deal history on the computer yet." }));
+      for (const r of list)
+        out.append(
+          el(
+            "div",
+            { className: "item" },
+            el("div", { className: "t" }, link(hdLink(r.id), r.t)),
+            el("div", { className: "s", textContent: `On deal ${r.n} days at ${r.ns} stores · best ${r.best}% off${r.low != null ? " ($" + r.low + ")" : ""}` }),
+            el("div", { className: "s muted", textContent: "Usually at " + r.at }),
+            el("div", { className: "chips" }, el("button", { className: "chip small", textContent: r.mine ? "↻ Check now" : "＋ Add & check", onclick: () => cmd("hdCheck", { add: { id: r.id, t: r.t } }) })),
+          ),
+        );
+      return out;
+    }
+    // brand finds
+    const brands = info.brands || [];
+    if (!brands.length) {
+      out.append(el("p", { className: "muted", textContent: "No brands yet: add one on the computer (HD prices → Whole brands & searches)." }));
+      return out;
+    }
+    if (!brands.some((b) => b.id === hdBrand)) hdBrand = brands[0].id;
+    const b = brands.find((x) => x.id === hdBrand);
+    const pick = el("select", {}, ...brands.map((x) => el("option", { value: x.id, textContent: x.name + (x.min || x.max ? ` ($${x.min || 0}–${x.max ? "$" + x.max : "any"})` : ""), selected: x.id === hdBrand })));
+    pick.onchange = () => ((hdBrand = pick.value), prefs.set("liveHdBrand", hdBrand), view(host));
+    const stSel = el("select", {}, el("option", { value: "", textContent: "Stores setting" }), ...(info.states || []).map(([s2, n]) => el("option", { value: s2, textContent: `${s2} (${n})`, selected: s2 === b.lastState })));
+    out.append(
+      el(
+        "div",
+        { className: "form liveFilters" },
+        el("div", { className: "lrow" }, pick, stSel, el("button", { className: "chip", textContent: "▶ Check", disabled: run, onclick: () => cmd("hdSearch", { id: hdBrand, state: stSel.value }) })),
+        el("p", { className: "muted small", textContent: b.lastAt ? "Last full check " + new Date(b.lastAt).toLocaleDateString() : "Not fully checked yet" }),
+      ),
+    );
+    const rows = Object.values(tree.hdTop || {}).filter((r) => r.b === hdBrand);
+    const promos = rows.filter((r) => r.promo).sort((x, y) => (isBogo(y.promo) ? 1 : 0) - (isBogo(x.promo) ? 1 : 0) || y.pn - x.pn);
+    const best = rows.filter((r) => r.pct > 0).sort((x, y) => y.pct - x.pct);
+    const row = (r) =>
+      el(
+        "div",
+        { className: "item" + (r.pct >= 20 ? " hit" : "") },
+        el("div", { className: "t" }, link(hdLink(r.id, r.u, r.st), r.t), " ", promoTag(r.promo)),
+        el("div", { className: "s", textContent: `${amt(r.lo)} · typical ${amt(r.mid)}${r.pct ? ` · ${r.pct.toFixed(1)}% below` : ""} · ${r.n} stores` }),
+        el("div", { className: "s muted", textContent: "Cheapest at " + r.at + (r.promo ? ` · promo at ${r.pn} stores` : "") }),
+      );
+    if (promos.length) out.append(el("h4", { textContent: `🏷 Promotions (${promos.length})` }), ...promos.slice(0, 30).map(row));
+    out.append(el("h4", { textContent: `💲 Biggest drops (${best.length})` }), ...(best.length ? best.slice(0, 60).map(row) : [el("p", { className: "muted", textContent: "No price differences found yet." })]));
+    return out;
+  }
   function view(v) {
     host = v;
     v.replaceChildren();
@@ -372,11 +480,11 @@
     const seg = el(
       "div",
       { className: "seg" },
-      ...[["changes", `🔔 Changes ${nCh || ""}`], ["deals", `💲 Deals ${nDe || ""}`], ["costco", `🎯 Costco ${nCo || ""}`], ["orders", `🛒 Orders ${nOr || ""}`]].map(([id, t]) =>
+      ...[["changes", `🔔 Changes ${nCh || ""}`], ["deals", `💲 Deals ${nDe || ""}`], ["costco", `🎯 Costco ${nCo || ""}`], ["orders", `🛒 Orders ${nOr || ""}`], ["hd", "🏠 HD"]].map(([id, t]) =>
         el("button", { className: sub === id ? "on" : "", textContent: t, onclick: () => ((sub = id), prefs.set("liveSub", id), view(v)) }),
       ),
     );
-    v.append(seg, sub === "deals" ? dealsList() : sub === "costco" ? costcoList() : sub === "orders" ? ordersList() : changesList());
+    v.append(seg, sub === "deals" ? dealsList() : sub === "costco" ? costcoList() : sub === "orders" ? ordersList() : sub === "hd" ? hdList() : changesList());
     const pushOn = !!prefs.get("livePushId");
     v.append(
       el(
@@ -402,7 +510,7 @@
 
   // open on the right screen when an alert is tapped
   const qs = new URLSearchParams(location.search);
-  if (qs.get("s") && ["changes", "deals", "costco", "orders"].includes(qs.get("s"))) (sub = qs.get("s")), prefs.set("liveSub", sub);
+  if (qs.get("s") && ["changes", "deals", "costco", "orders", "hd"].includes(qs.get("s"))) (sub = qs.get("s")), prefs.set("liveSub", sub);
   if (qs.get("v") === "live") setTimeout(() => document.querySelector('#tabs button[data-v="live"]')?.click(), 0);
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && configured() && state !== "live" && connect());
   if (configured()) connect();

@@ -101,3 +101,7 @@ table.kv tr.sub td { color: var(--muted); }
 .linkish { background: none; border: 0; color: var(--muted); text-decoration: underline; padding: 6px 0; }
 nav#tabs button span[data-n]:not([data-n=""])::after { content: attr(data-n); position: absolute; margin: -4px 0 0 2px; background: var(--red); color: #fff; font-size: 10px; border-radius: 8px; padding: 0 4px; }
 nav#tabs button { position: relative; }
+/* 🏠 Home Depot on Live */
+.tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 8px; background: rgba(255, 170, 60, 0.18); color: #ffb54a; margin-left: 4px; white-space: nowrap; }
+.tag.bad { background: rgba(255, 80, 80, 0.2); color: #ff7b7b; font-weight: 600; }
+#view h4 { margin: 14px 0 6px; font-size: 14px; }
