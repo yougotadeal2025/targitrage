@@ -306,14 +306,53 @@
     return out;
   }
 
+  // 👁 Costco watch list: from the computer (tt/csWatch) plus signs added here it hasn't picked up yet (tt/csPhone)
+  const csKey = (x) => `${x.item}_${x.wh || 0}`;
+  async function putCostco(x) {
+    if (!fb) throw new Error("sign in to Live first");
+    const rec = { ...x, at: Date.now() };
+    await fb.put("tt/csPhone/" + csKey(x), rec);
+    (tree.csPhone = tree.csPhone || {})[csKey(x)] = rec;
+    paintSoon();
+  }
   function costcoList() {
+    const out = el("div", {});
+    if (self.CostcoSign?.camera)
+      out.append(
+        el(
+          "div",
+          { className: "card" },
+          el("b", { textContent: "📷 Watch an item from its price sign" }),
+          el("div", { className: "chips" }, el("button", { className: "chip on", textContent: "📷 Take a photo", onclick: () => CostcoSign.camera() }), el("button", { className: "chip", textContent: "🖼 Pick photos", onclick: () => CostcoSign.gallery() }), el("button", { className: "chip", textContent: "⌨ Type it", onclick: () => CostcoSign.byHand() })),
+        ),
+      );
     const list = Object.values(tree.costco || {}).sort((a, b) => a.price / a.want - b.price / b.want);
-    if (!list.length) return el("p", { className: "muted", textContent: "No Costco items at your buy price right now. Set a 🎯 price on items in Warehouse Wizard or Costco saved items on the computer." });
-    return el(
-      "div",
-      {},
-      ...list.map((c) => el("div", { className: "item hit" }, el("div", { className: "t" }, "🎯 ", c.url ? link(c.url, c.t) : c.t), el("div", { className: "s", textContent: `${amt(c.price)} · your price ${amt(c.want)} · ${c.src}` }))),
-    );
+    if (list.length) out.append(el("h3", { textContent: "🎯 At your price" }), ...list.map((c) => el("div", { className: "item hit" }, el("div", { className: "t" }, "🎯 ", c.url ? link(c.url, c.t) : c.t), el("div", { className: "s", textContent: `${amt(c.price)} · your price ${amt(c.want)} · ${c.src}` }))));
+    const seen = tree.csWatch || {},
+      names = tree.csStores || {};
+    const all = { ...seen };
+    for (const [k, x] of Object.entries(tree.csPhone || {})) {
+      if (x?.del) (all[k]?.aa || 0) < x.at && delete all[k]; // (added again on the computer since: it stays)
+      else if (x && !(all[k]?.ph >= x.at)) all[k] = { ...(all[k] || {}), item: x.item, wh: x.wh, t: all[k]?.t || x.title || "Item " + x.item, p: x.price, was: all[k]?.p ?? null, star: x.star, at: x.at, wait: !all[k] };
+    }
+    const w = Object.entries(all).filter(([, x]) => x);
+    const clear = (p) => /\.(97|00)$/.test(Number(p || 0).toFixed(2));
+    const drop = (x) => (x.add > 0 && x.p > 0 ? x.add - x.p : 0);
+    w.sort(([, a], [, b]) => (drop(b) > 0) - (drop(a) > 0) || clear(b.p) - clear(a.p) || (b.star || 0) - (a.star || 0) || (b.at || 0) - (a.at || 0));
+    out.append(el("h3", { textContent: `👁 Watching (${w.length})` }));
+    if (!w.length) out.append(el("p", { className: "muted", textContent: "Nothing yet. Take a photo of a Costco price sign, or press 👁 on an item on Costco.com." }));
+    for (const [k, x] of w)
+      out.append(
+        el(
+          "div",
+          { className: "item" + (drop(x) > 0.004 || clear(x.p) ? " hit" : "") },
+          el("div", { className: "t" }, x.u ? link(x.u, x.t) : x.t, " ", x.star ? el("span", { className: "tag bad", textContent: "★ clearance likely" }) : null, clear(x.p) ? el("span", { className: "tag", textContent: "🏷 clearance price" }) : null),
+          el("div", { className: "s", textContent: `${amt(x.p)}` + (Math.abs(drop(x)) > 0.004 ? ` · ${drop(x) > 0 ? "▼" : "▲"} ${money(Math.abs(drop(x)))} since you added it (${amt(x.add)})` : "") + (x.on ? ` · ${amt(x.on)} online` : "") + (x.oos ? " · out of stock" : "") }),
+          el("div", { className: "s muted", textContent: `#${x.item} · ${names[x.wh] || (x.wh ? "store #" + x.wh : "any store")} · ${x.wait ? "waiting for your computer" : x.src === "sign" ? "price from the sign, " + ago(x.at) : "checked " + ago(x.at)}` }),
+          el("div", { className: "chips" }, el("a", { href: "https://www.amazon.com/s?k=" + encodeURIComponent(x.t), target: "_blank", rel: "noopener", textContent: "Amazon" }), el("a", { href: "https://www.ebay.com/sch/i.html?LH_Sold=1&LH_Complete=1&_nkw=" + encodeURIComponent(x.t), target: "_blank", rel: "noopener", textContent: "eBay sold" }), el("button", { className: "chip small", textContent: "✕ Stop watching", onclick: () => fb && fb.put("tt/csPhone/" + k, { item: x.item, wh: x.wh || "", del: 1, at: Date.now() }).then(() => (((tree.csPhone = tree.csPhone || {})[k] = { item: x.item, del: 1, at: Date.now() }), paintSoon()), (e) => toast(e.message)) })),
+        ),
+      );
+    return out;
   }
 
   function ordersList() {
@@ -364,12 +403,21 @@
   const isBogo = (p) => /buy\s*\d+[^,]*get|\bbogo\b|b\dg\d|buy\s+more|save\s+more|when you buy|free\s+(tool|battery|item)/i.test(p || "");
   const promoTag = (p) => (p ? el("span", { className: "tag " + (isBogo(p) ? "bad" : ""), textContent: "🏷 " + p }) : null);
   function hdList() {
-    const info = tree.hdInfo || {},
-      st = info.status || {};
+    const info = tree.hdInfo || {};
+    let st = info.status || {};
     const out = el("div", {});
     if (!info.brands && !Object.keys(tree.hdItems || {}).length) {
       out.append(el("p", { className: "muted", textContent: "Nothing from Home Depot prices yet. Open HD prices on the computer (🧰 Tools → HD prices), add items or a brand, and it shows up here." }));
       return out;
+    }
+    // stores split between computers: the card adds up every computer that's on, not just the main one
+    const team = Object.values(tree.hdDev || {}).filter((d) => d && /^part /.test(d.part || "") && Date.now() - (d.at || 0) < 5 * 60e3);
+    if (team.length) {
+      const going = team.filter((d) => /running|paused|waiting/.test(d.state || ""));
+      const sum = (k) => going.reduce((n, d) => n + (Number(d[k]) || 0), 0);
+      st = going.length
+        ? { ...st, state: going.every((d) => d.state === "paused") ? "paused" : "running", done: sum("done"), total: sum("total"), eta: Math.max(0, ...going.map((d) => d.eta || 0)), msg: going.map((d) => `${d.name}: ${d.msg || ""}`).join("\n") }
+        : { ...st, state: "done", msg: team.map((d) => `${d.name}: ${d.msg || "idle"}`).join("\n"), done: 0, total: 0, eta: 0 };
     }
     const run = /running|paused/.test(st.state || "");
     const eta = st.eta ? (st.eta > 3600 ? (st.eta / 3600).toFixed(1) + " h left" : Math.max(1, Math.round(st.eta / 60)) + " min left") : "";
@@ -379,7 +427,7 @@
         "div",
         { className: "card" },
         el("b", { textContent: run ? (st.state === "paused" ? "⏸ Paused" : "🔄 Checking") : st.state === "partial" ? "⚠ Partly done" : st.state ? "✅ " + (st.state === "stopped" ? "Stopped" : "Done") : "Idle" }),
-        st.msg ? el("p", { className: "small", textContent: st.msg }) : null,
+        st.msg ? el("p", { className: "small", style: "white-space:pre-line", textContent: st.msg }) : null,
         run && st.total ? el("p", { className: "muted small", textContent: `${st.done.toLocaleString()} of ${st.total.toLocaleString()} stores (${pct}%)${eta ? " · " + eta : ""}` }) : null,
         el(
           "div",
@@ -527,7 +575,7 @@
     v.append(statusCard());
     const nCh = Object.keys(tree.changes || {}).length,
       nDe = Object.keys(tree.deals || {}).length,
-      nCo = Object.keys(tree.costco || {}).length,
+      nCo = Object.keys(tree.costco || {}).length || (Object.keys(tree.csWatch || {}).length ? "👁" : 0),
       nOr = Object.values(tree.orders || {}).filter((o) => new Date(o.at).toDateString() === new Date().toDateString()).length;
     const seg = el(
       "div",
@@ -566,5 +614,5 @@
   if (qs.get("v") === "live") setTimeout(() => document.querySelector('#tabs button[data-v="live"]')?.click(), 0);
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && configured() && state !== "live" && connect());
   if (configured()) connect();
-  self.LiveView = { view, connect, useCode, _tree: () => tree };
+  self.LiveView = { putCostco, view, connect, useCode, _tree: () => tree };
 })();
