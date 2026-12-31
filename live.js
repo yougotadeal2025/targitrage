@@ -394,12 +394,26 @@
     const seg = el(
       "div",
       { className: "seg" },
-      ...[["finds", "🏷 Brand finds"], ["items", `📦 My items ${Object.keys(tree.hdItems || {}).length || ""}`], ["repeat", "🏆 Repeat deals"]].map(([id, t]) =>
+      ...[["finds", "🏷 Brand finds"], ["items", `📦 My items ${Object.keys(tree.hdItems || {}).length || ""}`], ["repeat", "🏆 Repeat deals"], ["all", "🌐 All computers"]].map(([id, t]) =>
         el("button", { className: hdSub === id ? "on" : "", textContent: t, onclick: () => ((hdSub = id), prefs.set("liveHdSub", id), view(host)) }),
       ),
     );
     out.append(seg);
     if (hdSub === "items") {
+      // check one item at every store: Internet # (9 digits), store SKU, or a homedepot.com link
+      const box = el("input", { type: "search", placeholder: "Item #, SKU or Home Depot link", inputMode: "search", style: "flex:1;min-width:0" });
+      const note = el("div", { className: "s muted" });
+      const go = () => {
+        const v = box.value.trim();
+        const id = (v.match(/homedepot\.com\/p\/(?:[^/]+\/)?(\d{9})/i) || v.match(/^(\d{9})$/) || [])[1];
+        const sku = !id && (v.replace(/\D/g, "").match(/^\d{6,10}$/) || [])[0];
+        if (!id && !sku) return (note.textContent = "Type a 9-digit Internet #, a store SKU (6–10 digits) or paste the product link.");
+        cmd("hdCheck", id ? { add: { id, t: "" } } : { sku });
+        note.textContent = `Sent to the computer: checking ${id ? "item " + id : "SKU " + sku} at every store. It shows up below and prices fill in as stores are checked (if the computer is busy with a brand check, right after that).`;
+        box.value = "";
+      };
+      box.onkeydown = (e) => e.key === "Enter" && go();
+      out.append(el("div", { className: "item" }, el("div", { className: "t", textContent: "🔎 Check one item at every store" }), el("div", { className: "chips", style: "display:flex;gap:6px" }, box, el("button", { className: "chip", textContent: "Check", onclick: go })), note));
       const list = Object.values(tree.hdItems || {}).sort((a, b) => (b.mid && b.lo ? (b.mid - b.lo) / b.mid : 0) - (a.mid && a.lo ? (a.mid - a.lo) / a.mid : 0));
       if (!list.length) out.append(el("p", { className: "muted", textContent: "No items yet." }));
       for (const it of list)
@@ -410,6 +424,44 @@
             el("div", { className: "t" }, it.rep ? "🏆 " : "", link(hdLink(it.id, it.u, it.st), it.t), " ", promoTag(it.promo)),
             el("div", { className: "s", textContent: it.n ? `Lowest ${amt(it.lo)} · typical ${amt(it.mid)} · highest ${amt(it.hi)} · ${it.n} stores` : "Not checked yet" }),
             it.at ? el("div", { className: "s muted", textContent: "Cheapest at " + it.at }) : null,
+          ),
+        );
+      return out;
+    }
+    if (hdSub === "all") {
+      // every computer's 45%+ finds and promotions (each computer checks its own part of the stores)
+      const devs = tree.hdDev || {},
+        now = Date.now();
+      for (const [k, d] of Object.entries(devs).sort((a, b) => a[0].localeCompare(b[0]))) {
+        if (now - (d.at || 0) > 3 * 864e5) continue;
+        const on = now - (d.at || 0) < 5 * 60e3,
+          run = /running|paused|waiting/.test(d.state || "");
+        out.append(el("div", { className: "s" + (on ? "" : " muted"), textContent: `${on ? "🟢" : "⚪"} ${d.name || k}${d.part ? " · " + d.part : ""} · ${run ? (d.state === "paused" ? "paused" : "checking") + (d.total ? ` ${Math.round((100 * (d.done || 0)) / d.total)}%` : "") : on ? "idle" : "off"}${d.clash ? " · ⚠ same part as " + d.clash : ""}` }));
+      }
+      const by = new Map();
+      for (const [dk, rows] of Object.entries(tree.hdShare || {}))
+        for (const x of Object.values(rows || {})) {
+          if (!x?.id || now - (devs[dk]?.at || 0) > 3 * 864e5) continue;
+          const who = devs[dk]?.name || dk,
+            cur = by.get(x.id);
+          if (!cur) by.set(x.id, { ...x, who: [who] });
+          else {
+            if (!cur.who.includes(who)) cur.who.push(who);
+            if (x.lo < cur.lo) Object.assign(cur, { ...x, who: cur.who });
+            if (!cur.promo && x.promo) (cur.promo = x.promo), (cur.pn = x.pn);
+            cur.pct = Math.max(cur.pct || 0, x.pct || 0);
+          }
+        }
+      const list = [...by.values()].sort((a, b) => (isBogo(b.promo) ? 1 : 0) - (isBogo(a.promo) ? 1 : 0) || (b.pct || 0) - (a.pct || 0));
+      if (!list.length) out.append(el("p", { className: "muted", textContent: "Nothing shared yet. Each computer with ⚡ Live on sends its 45%+ finds and promotions here." }));
+      for (const r of list.slice(0, 150))
+        out.append(
+          el(
+            "div",
+            { className: "item" + (r.pct >= 45 ? " hit" : "") },
+            el("div", { className: "t" }, link(hdLink(r.id, r.u, r.st), r.t), " ", promoTag(r.promo)),
+            el("div", { className: "s", textContent: `${amt(r.lo)}${r.mid ? " · typical " + amt(r.mid) : ""}${r.pct ? ` · ${r.pct.toFixed(0)}% below` : ""} · ${r.b || ""}` }),
+            el("div", { className: "s muted", textContent: (r.at ? "Cheapest at " + r.at + " · " : "") + "found by " + r.who.join(", ") }),
           ),
         );
       return out;
