@@ -398,8 +398,6 @@
         el("button", { className: hdSub === id ? "on" : "", textContent: t, onclick: () => ((hdSub = id), prefs.set("liveHdSub", id), view(host)) }),
       ),
     );
-    out.append(seg);
-    if (hdSub === "items") {
       // check one item at every store: Internet # (9 digits), store SKU, or a homedepot.com link
       const box = el("input", { type: "search", placeholder: "Item #, SKU or Home Depot link", inputMode: "search", style: "flex:1;min-width:0" });
       const note = el("div", { className: "s muted" });
@@ -413,7 +411,9 @@
         box.value = "";
       };
       box.onkeydown = (e) => e.key === "Enter" && go();
-      out.append(el("div", { className: "item" }, el("div", { className: "t", textContent: "🔎 Check one item at every store" }), el("div", { className: "chips", style: "display:flex;gap:6px" }, box, el("button", { className: "chip", textContent: "Check", onclick: go })), note));
+      out.append(el("div", { className: "card" }, el("b", { textContent: "🔎 Check one item at every store" }), el("div", { className: "chips", style: "display:flex;gap:6px" }, box, el("button", { className: "chip", textContent: "Check", onclick: go })), note));
+    out.append(seg);
+    if (hdSub === "items") {
       const list = Object.values(tree.hdItems || {}).sort((a, b) => (b.mid && b.lo ? (b.mid - b.lo) / b.mid : 0) - (a.mid && a.lo ? (a.mid - a.lo) / a.mid : 0));
       if (!list.length) out.append(el("p", { className: "muted", textContent: "No items yet." }));
       for (const it of list)
