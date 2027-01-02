@@ -253,6 +253,32 @@
       lost = Math.min(Math.max(0, Math.floor(i.lost || 0)), q);
     return lost ? { lost, gotFactor: lost < q ? q / (q - lost) : null } : {};
   }
+  // ---------- inventory set aside for a year ----------
+  // it.forYear = { "2027": 3 }: 3 units of this receipt line are that year's stock. Once an item has such a mark,
+  // that year's sales are costed from those units (plus what was bought during the year), and earlier years
+  // from the rest. Items with no mark keep the average of everything bought.
+  // lots: [{ year, qty, eff, list, forYear }] (eff/list: what the line's qty units cost). null = use the average.
+  function yearCost(lots, year, useEff) {
+    const marked = [...new Set(lots.flatMap((l) => Object.entries(l.forYear || {}).filter(([, n]) => n > 0).map(([y]) => y)))].sort();
+    if (!marked.length || !year) return null;
+    const unitsFor = (l, y) => Math.max(0, Math.min(l.qty, l.forYear?.[y] ?? (l.year === y && !Object.values(l.forYear || {}).some((n) => n > 0) ? l.qty : 0)));
+    let take;
+    if (marked.includes(year)) take = (l) => unitsFor(l, year);
+    else {
+      const later = marked.filter((y) => y > year);
+      if (!later.length) return null;
+      take = (l) => Math.max(0, l.qty - later.reduce((n, y) => n + unitsFor(l, y), 0));
+    }
+    let units = 0,
+      money = 0;
+    for (const l of lots) {
+      const n = take(l);
+      if (!n) continue;
+      units += n;
+      money += ((useEff ? l.eff : l.list) / l.qty) * n;
+    }
+    return units ? money / units : null;
+  }
   const ceil2 = (n) => Math.ceil(n * 100 - 1e-9) / 100;
 
   // Lowest price that still hits the target. basis "roi": profit >= target% of cost. "margin": profit >= target% of price.
@@ -310,7 +336,7 @@
     const blank = () => ({ units: 0, revenue: 0, revUnits: 0, shipCharged: 0, shipping: 0, shipUnits: 0, fees: 0, feeRevenue: 0, profit: 0, profitUnits: 0, gross: 0 });
     const rows = new Map();
     const row = (sku) => {
-      if (!rows.has(sku)) rows.set(sku, { sku, title: "", returned: 0, lost: 0, notBack: 0, replaced: 0, bought: 0, received: 0, spend: 0, effSpend: 0, priced: 0, orders: new Set(), stores: new Set(), noSku: false, sold: Object.fromEntries(MARKETS.map((m) => [m, blank()])), aliases: new Set(), refs: [], recovered: 0, recLines: 0 });
+      if (!rows.has(sku)) rows.set(sku, { sku, title: "", returned: 0, lost: 0, notBack: 0, replaced: 0, bought: 0, received: 0, spend: 0, effSpend: 0, priced: 0, orders: new Set(), stores: new Set(), noSku: false, sold: Object.fromEntries(MARKETS.map((m) => [m, blank()])), aliases: new Set(), refs: [], recovered: 0, recLines: 0, lots: [], cogsSum: 0 });
       return rows.get(sku);
     };
     const mkOf = (l) => (MARKETS.includes(l.market) ? l.market : "amazon");
@@ -366,6 +392,7 @@
           r.priced += qty; // all lost: the money still counts and spreads over this item's other receipts
           r.spend += line;
           r.effSpend += (costs[idx].paid ?? line / ordered) * ordered;
+          if (qty > 0) r.lots.push({ year: String(o.date || "").slice(0, 4), qty, eff: (costs[idx].paid ?? line / ordered) * ordered, list: line, forYear: it.forYear });
         }
       }
     }
@@ -531,13 +558,24 @@
         costSource = "none";
       if (override != null && override !== "" && Number.isFinite(Number(override))) (cost = Number(override)), (costSource = "manual");
       else if (r.bought > 0 && r.priced) (cost = (c.useEff ? r.effSpend : r.spend) / r.priced), (costSource = "receipts");
+      const average = cost;
+      // the cost of a sale made in a given year; a typed cost always wins
+      const byYear = new Map();
+      const costIn = (y) => {
+        if (costSource !== "receipts") return average;
+        if (!byYear.has(y)) byYear.set(y, yearCost(r.lots, y, c.useEff) ?? average);
+        return byYear.get(y);
+      };
+      const thisYear = String(c.nowYear || new Date().getFullYear());
+      const marked = r.lots.some((l) => Object.values(l.forYear || {}).some((n) => n > 0));
+      cost = costIn(thisYear); // what the next sale costs
       const h = shipHist.get(r.sku);
       const shipFrom = h?.units
         ? { kind: "sku", units: h.units, total: r2(h.ship), files: [...h.files], labels: h.labels }
         : c.shipEst != null && c.shipEst !== "" && Number.isFinite(Number(c.shipEst))
           ? { kind: "setting" }
           : { kind: "all", units: gUnits, total: r2(gShip) };
-      costOf.set(r.sku, { cost, costSource, shipUnit: h?.units ? h.ship / h.units : globalShip, shipAvg: h?.units ? h.ship / h.units : null, shipFrom });
+      costOf.set(r.sku, { cost, costIn, marked, costSource, shipUnit: h?.units ? h.ship / h.units : globalShip, shipAvg: h?.units ? h.ship / h.units : null, shipFrom });
     }
 
     // ---- every sale line priced out, then grouped by order ----
@@ -557,6 +595,10 @@
         if (l.sku && !skuByOrder.has(k)) skuByOrder.set(k, l.sku);
       }
     const ordersOut = [];
+    // a refund is costed like the sale it undoes
+    const yearSold = new Map();
+    for (const l of hist) if ((!l.kind || l.kind === "sale") && l.orderId && l.date) yearSold.set(normOrder(l.orderId), l.date.slice(0, 4));
+    const yearOf = (l) => (l.kind === "refund" && yearSold.get(normOrder(l.orderId))) || String(l.date || "").slice(0, 4);
     for (const [k, lines] of byOrder) {
       const mk = mkOf(lines[0]);
       const grossOf = (l) => (l.revenue || 0) + (l.shipCharged || 0);
@@ -580,11 +622,12 @@
         // your shelf, so its cost comes back (negative cost of goods). An unsellable one doesn't: the
         // cost stays lost, and that's the whole difference.
         const isRefund = l.kind === "refund";
+        const unit = cs.costIn ? cs.costIn(yearOf(l)) : cs.cost;
         const lostUnits = isRefund && c.unsellable[l.key] ? l.returned || 0 : 0;
         const backUnits = isRefund && !lostUnits ? l.returned || 0 : 0;
-        const cogs = isRefund ? (backUnits && cs.cost != null ? -cs.cost * backUnits : 0) : extra ? 0 : cs.cost == null ? null : cs.cost * l.qty;
+        const cogs = isRefund ? (backUnits && unit != null ? -unit * backUnits : 0) : extra ? 0 : unit == null ? null : unit * l.qty;
         const profit = l.revenue == null || cogs == null ? null : g - fee - ship - other - cogs;
-        o.items.push({ fba: !!l.fba, kind: l.kind || "sale", key: l.key, unsellable: !!c.unsellable[l.key] && c.unsellable[l.key] !== "lost", notReturned: c.unsellable[l.key] === "lost", lostCost: lostUnits && cs.cost != null ? cs.cost * lostUnits : 0, reason: l.status || "", returned: l.returned || 0, sku: sku || (l.kind === "refund" ? skuByOrder.get(normOrder(l.orderId)) || "" : ""), title: String(l.title || (l.kind === "refund" ? titleByOrder.get(normOrder(l.orderId)) : "") || "").replace(/^TITLE: /, ""), qty: l.qty, sale: l.revenue, shipCharged: l.shipCharged || 0, fee, ship, cogs, cost: cs.cost, profit });
+        o.items.push({ fba: !!l.fba, kind: l.kind || "sale", key: l.key, unsellable: !!c.unsellable[l.key] && c.unsellable[l.key] !== "lost", notReturned: c.unsellable[l.key] === "lost", lostCost: lostUnits && unit != null ? unit * lostUnits : 0, reason: l.status || "", returned: l.returned || 0, sku: sku || (l.kind === "refund" ? skuByOrder.get(normOrder(l.orderId)) || "" : ""), title: String(l.title || (l.kind === "refund" ? titleByOrder.get(normOrder(l.orderId)) : "") || "").replace(/^TITLE: /, ""), qty: l.qty, sale: l.revenue, shipCharged: l.shipCharged || 0, fee, ship, cogs, cost: unit, profit });
         o.units += l.qty;
         o.sale += l.revenue || 0;
         o.shipCharged += l.shipCharged || 0;
@@ -598,7 +641,7 @@
         else o.cogs += cogs;
         // per-SKU totals
         const m = rows.get(sku)?.sold[mk];
-        if (m && profit != null) ((m.profit += profit), (m.profitUnits += l.qty), (m.gross += g));
+        if (m && profit != null) ((m.profit += profit), (m.profitUnits += l.qty), (m.gross += g), (rows.get(sku).cogsSum += cogs));
         // money recovered: what the sale brought back after fees and your shipping (refunds take it back)
         const rr = rows.get(sku);
         if (rr && !isCharges && l.kind !== "orderfee") ((rr.recovered += g - fee - ship), rr.recLines++);
@@ -612,8 +655,9 @@
         const cs = costOf.get(sku) || { cost: null, shipUnit: globalShip };
         const typedShip = typeof rep === "object" && rep.ship != null && rep.ship !== "" ? Number(rep.ship) : null;
         const ship = typedShip != null ? typedShip : (cs.shipUnit || 0) * repQty;
-        const cogs = cs.cost == null ? null : cs.cost * repQty;
-        o.items.push({ kind: "replacement", key: "rep|" + normOrder(o.orderId), sku, title: String(sl.title || titleByOrder.get(normOrder(o.orderId)) || "").replace(/^TITLE: /, ""), qty: repQty, sale: 0, shipCharged: 0, fee: 0, ship, shipEstimated: typedShip == null, cogs, cost: cs.cost, profit: cogs == null ? null : -ship - cogs });
+        const unit = cs.costIn ? cs.costIn(String(o.date || "").slice(0, 4)) : cs.cost;
+        const cogs = unit == null ? null : unit * repQty;
+        o.items.push({ kind: "replacement", key: "rep|" + normOrder(o.orderId), sku, title: String(sl.title || titleByOrder.get(normOrder(o.orderId)) || "").replace(/^TITLE: /, ""), qty: repQty, sale: 0, shipCharged: 0, fee: 0, ship, shipEstimated: typedShip == null, cogs, cost: unit, profit: cogs == null ? null : -ship - cogs });
         o.replaced = repQty;
         o.shipping += ship;
         if (cogs == null) o.missingCost = true;
@@ -661,7 +705,9 @@
         profitUnits += m.profitUnits;
         gross += m.gross;
       }
-      const roi = cost > 0 && profitUnits ? totalProfit / (cost * profitUnits) : null;
+      // items with year stock have different costs per year: use what the sales actually cost
+      const spentOnSold = costOf.get(r.sku).marked ? r.cogsSum : cost * profitUnits;
+      const roi = cost > 0 && profitUnits && spentOnSold > 0 ? totalProfit / spentOnSold : null;
       const margin = gross > 0 ? totalProfit / gross : null;
       const metric = c.basis === "margin" ? margin : roi;
       let suggestion = null;
@@ -701,7 +747,7 @@
     return { rows: out, totals, orders: ordersOut, dupes };
   }
 
-  const api = { buildTracking, LABEL_FIELDS, LABEL_LABELS, detectLabelMapping, buildLabels, normOrder, parseDate, MARKETS, effFactor, unitCosts, FIELDS, LABELS, parseCSV, detectMapping, buildLines, buildLedger, minPrice, similarity, normSku, num };
+  const api = { buildTracking, LABEL_FIELDS, LABEL_LABELS, detectLabelMapping, buildLabels, normOrder, parseDate, MARKETS, effFactor, unitCosts, FIELDS, LABELS, parseCSV, detectMapping, buildLines, buildLedger, yearCost, minPrice, similarity, normSku, num };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SalesLib = api;
 })(typeof self !== "undefined" ? self : this);
