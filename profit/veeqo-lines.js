@@ -47,7 +47,20 @@
     }
     return out;
   }
-  const api = { liveLines };
+  // Label costs read from Veeqo, added to the uploaded label costs. Anything from your own reports wins: an
+  // uploaded label, or a report line that already carries that order's shipping or label charge.
+  function withLabelCosts(veeqo, reportLines, labels, S) {
+    const covered = new Set();
+    for (const l of reportLines || []) if (l.shipping != null || l.labelKeys?.length) covered.add(S.normOrder(l.orderId));
+    const out = {};
+    for (const o of Object.values(veeqo?.orders || {})) {
+      const id = S.normOrder(o.n);
+      if (!(o.label > 0) || covered.has(id) || /cancel/i.test(o.status)) continue;
+      out[id] = { cost: o.label, labels: 1, tracking: [], veeqo: true };
+    }
+    return { ...out, ...(labels || {}) };
+  }
+  const api = { liveLines, withLabelCosts };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.VeeqoLib = api;
 })(typeof self !== "undefined" ? self : globalThis);

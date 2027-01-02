@@ -161,7 +161,7 @@ function ledgerFor(range, everyYear) {
   const all = allLines();
   const [from, to] = rangeOf(range);
   const lines = range === "all" && year === "all" ? all : all.filter((l) => (range === "all" || (l.date && l.date >= from && l.date <= to)) && inYear(l.date, year));
-  const L = S.buildLedger({ orders: raw.orders, sales: lines, labels: raw.salesLabels, cfg, history: all });
+  const L = S.buildLedger({ orders: raw.orders, sales: lines, labels: self.VeeqoLib.withLabelCosts({ orders: raw.live }, Object.values(raw.sales), raw.salesLabels, S), cfg, history: all });
   // what's left in stock counts every sale, whatever year or days are shown
   if (!(range === "all" && year === "all")) {
     const left = new Map(ledgerFor("all", true).rows.map((r) => [r.sku, r.left]));
@@ -179,7 +179,7 @@ function allLines() {
   const report = Object.values(raw.sales);
   let avg = null;
   if (Object.keys(raw.live || {}).length && report.length)
-    avg = new Map(S.buildLedger({ orders: raw.orders, sales: report, labels: raw.salesLabels, cfg: cfgOf(), history: report }).rows.filter((r) => r.shipAvg != null).map((r) => [r.sku, r.shipAvg]));
+    avg = new Map(S.buildLedger({ orders: raw.orders, sales: report, labels: self.VeeqoLib.withLabelCosts({ orders: raw.live }, report, raw.salesLabels, S), cfg: cfgOf(), history: report }).rows.filter((r) => r.shipAvg != null).map((r) => [r.sku, r.shipAvg]));
   return (linesCache = report.concat(self.VeeqoLib.liveLines({ orders: raw.live }, report, avg, S)));
 }
 
