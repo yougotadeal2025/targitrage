@@ -136,7 +136,7 @@ function ledgerFor(range) {
 }
 
 // ---------- views ----------
-let view = localStorage.getItem("ttLiveAuth") ? "live" : "profit",
+let view = localStorage.getItem("ttLiveAuth") ? "live" : "items",
   pageNo = 0,
   query = { sales: "", items: "", receipts: "" };
 for (const b of document.querySelectorAll("#tabs button"))

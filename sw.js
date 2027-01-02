@@ -1,6 +1,6 @@
 // Offline: the app's own files are kept on the phone; your data lives in the phone's storage.
 // Bump VERSION when the files change so phones pick up the new version.
-const VERSION = "tt-phone-12";
+const VERSION = "tt-phone-13";
 const FILES = ["./", "index.html", "app.css", "app.js", "scan.js", "sales.js", "txn.js", "parser.js", "email.js", "receipt-read.js", "sync-core.js", "ar-sync.js", "shopping.js", "fb-core.js", "live.js", "costco-sign.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== VERSION).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
