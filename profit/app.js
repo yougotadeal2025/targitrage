@@ -61,7 +61,7 @@ const prefs = (() => {
 })();
 
 // ---------- data ----------
-let raw = { live: {}, orders: {}, sales: {}, salesLabels: {}, salesTracking: {}, salesFiles: [], salesCfg: {} };
+let raw = { live: {}, stock: {}, orders: {}, sales: {}, salesLabels: {}, salesTracking: {}, salesFiles: [], salesCfg: {} };
 let dataVer = 0, // bumps on any change (caches key on it)
   editVer = 0; // bumps on edits made on this phone (sync checks it)
 async function loadLocal() {
@@ -90,6 +90,29 @@ function cfgOf() {
   };
 }
 
+// ---------- year ----------
+// The year picked at the top: sales and profit everywhere show only that year. This year unless changed.
+const pickedYear = () => String(prefs.get("year") || new Date().getFullYear());
+const inYear = (date, y = pickedYear()) => y === "all" || (date || "").startsWith(y);
+function fillYears() {
+  const sel = $("yearPick");
+  const years = new Set([String(new Date().getFullYear()), pickedYear()]);
+  for (const l of Object.values(raw.sales)) if (l.date) years.add(l.date.slice(0, 4));
+  years.delete("all");
+  sel.replaceChildren(...[...years].sort().reverse().map((y) => new Option(y, y)), new Option("All years", "all"));
+  sel.value = pickedYear();
+  sel.onchange = () => {
+    prefs.set("year", sel.value);
+    if (/^[myd]:/.test(prefs.get("range", "month"))) prefs.set("range", "all");
+    prefs.set("card", "");
+    rangeFillVer = -1;
+    pageNo = 0;
+    render();
+  };
+}
+
+const allName = () => (pickedYear() === "all" ? "All time" : "All of " + pickedYear());
+
 // ---------- dates ----------
 function rangeOf(r) {
   const now = new Date(),
@@ -105,16 +128,16 @@ function rangeOf(r) {
   if (m) return [ymd(new Date(+m[1], +m[2] - 1, 1)), ymd(new Date(+m[1], +m[2], 0)), new Date(+m[1], +m[2] - 1, 15).toLocaleString([], { month: "long", year: "numeric" })];
   m = /^y:(\d{4})$/.exec(r || "");
   if (m) return [m[1] + "-01-01", m[1] + "-12-31", m[1]];
-  return ["", "9999", "all time"];
+  return ["", "9999", pickedYear() === "all" ? "all time" : "in " + pickedYear()];
 }
 let rangeFillVer = -1;
 function fillRange() {
   const sel = $("range");
   if (rangeFillVer === dataVer && sel.options.length) return (sel.value = prefs.get("range", "month"));
   rangeFillVer = dataVer;
-  const months = [...new Set(Object.values(raw.sales).map((l) => (l.date || "").slice(0, 7)).filter((x) => x.length === 7))].sort().reverse();
+  const months = [...new Set(Object.values(raw.sales).map((l) => (l.date || "").slice(0, 7)).filter((x) => x.length === 7 && inYear(x)))].sort().reverse();
   sel.replaceChildren(
-    ...[["today", "Today"], ["yesterday", "Yesterday"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["month", "This month"], ["lastmonth", "Last month"], ["all", "All time"]].map(([v, t]) => new Option(t, v)),
+    ...[["today", "Today"], ["yesterday", "Yesterday"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["month", "This month"], ["lastmonth", "Last month"], ["all", allName()]].map(([v, t]) => new Option(t, v)),
     ...(months.length ? [el("optgroup", { label: "Pick a month" }, months.map((mo) => new Option(new Date(mo + "-15T12:00:00").toLocaleString([], { month: "long", year: "numeric" }), "m:" + mo)))] : []),
     ...(months.length ? [el("optgroup", { label: "Pick a year" }, [...new Set(months.map((x) => x.slice(0, 4)))].map((y) => new Option(y, "y:" + y)))] : []),
   );
@@ -129,15 +152,21 @@ $("range").onchange = () => {
 
 // ---------- ledger (cached until data or settings change) ----------
 const ledgerCache = new Map();
-function ledgerFor(range) {
+function ledgerFor(range, everyYear) {
   const cfg = { ...cfgOf(), range };
-  const key = dataVer + "|" + range + "|" + JSON.stringify(raw.salesCfg || {});
+  const year = everyYear ? "all" : pickedYear();
+  const key = dataVer + "|" + range + "|" + year + "|" + JSON.stringify(raw.salesCfg || {});
   if (ledgerCache.has(key)) return ledgerCache.get(key);
   if (ledgerCache.size > 40) ledgerCache.clear();
   const all = allLines();
   const [from, to] = rangeOf(range);
-  const lines = range === "all" ? all : all.filter((l) => l.date && l.date >= from && l.date <= to);
+  const lines = range === "all" && year === "all" ? all : all.filter((l) => (range === "all" || (l.date && l.date >= from && l.date <= to)) && inYear(l.date, year));
   const L = S.buildLedger({ orders: raw.orders, sales: lines, labels: raw.salesLabels, cfg, history: all });
+  // what's left in stock counts every sale, whatever year or days are shown
+  if (!(range === "all" && year === "all")) {
+    const left = new Map(ledgerFor("all", true).rows.map((r) => [r.sku, r.left]));
+    for (const r of L.rows) if (left.has(r.sku)) r.left = left.get(r.sku);
+  }
   ledgerCache.set(key, L);
   return L;
 }
@@ -157,7 +186,7 @@ function allLines() {
 // ---------- views ----------
 let view = "dash",
   pageNo = 0,
-  query = { sales: "", items: "", receipts: "" };
+  query = { sales: "", items: "", receipts: "", stock: "" };
 for (const b of document.querySelectorAll("#tabs button"))
   b.onclick = () => {
     view = b.dataset.v;
@@ -168,13 +197,14 @@ for (const b of document.querySelectorAll("#tabs button"))
   };
 function render() {
   syncTabs();
+  fillYears();
   fillRange();
   $("range").hidden = !["sales", "items"].includes(view);
   paintSync();
   const v = $("view");
   v.replaceChildren();
   if (!Object.keys(raw.orders).length && !Object.keys(raw.sales).length && view !== "add") v.append(emptyState());
-  else ({ dash: viewDash, sales: viewSales, items: viewItems, receipts: viewReceipts, add: viewAdd })[view](v);
+  else ({ dash: viewDash, sales: viewSales, items: viewItems, stock: viewStock, receipts: viewReceipts, add: viewAdd })[view](v);
 }
 function emptyState() {
   return el(
@@ -213,7 +243,7 @@ const PERIODS = [["today", "Today", "#2457b8"], ["yesterday", "Yesterday", "#1d6
 function totalsOf(list) {
   const t = { profit: 0, sales: 0, refunds: 0, costs: 0, cogs: 0, units: 0, noCost: 0, noCostSales: 0 };
   // a refund or fee credit for a sale that is left out (no cost) is left out with it
-  const leftOut = new Set(ledgerFor("all").orders.filter((o) => o.missingCost && !o.charges).map((o) => o.key));
+  const leftOut = new Set(ledgerFor("all", true).orders.filter((o) => o.missingCost && !o.charges).map((o) => o.key));
   for (const o of list) {
     const sale = o.items.some((i) => i.kind === "sale");
     if (!sale && !o.charges && leftOut.has(o.key)) continue;
@@ -233,7 +263,7 @@ function totalsOf(list) {
 const signed = (n) => money(n ? -n : 0);
 function viewDash(v) {
   const data = PERIODS.map(([r, name, color]) => ({ r, name, color, t: totalsOf(ledgerFor(r).orders) }));
-  const pick = prefs.get("card") || (data.find((d) => d.r === "month" && d.t.units) || data[3]).r;
+  const pick = prefs.get("card") || (data.find((d) => d.r === "month" && d.t.units) || data[2]).r;
   const reportDate = Object.values(raw.sales).map((l) => l.date).filter(Boolean).sort().at(-1);
   v.append(el("p", { className: "muted small", textContent: reportDate ? `Sales reports through ${reportDate}. Newer Veeqo orders are estimates.` : "No sales reports yet." }));
   const cards = el("div", { className: "pCards" });
@@ -260,7 +290,7 @@ function viewDash(v) {
   v.append(cards, el("div", { className: "card" }, el("h3", { textContent: sel.name }), kv));
 
   const today = ymd(new Date());
-  const lastDate = allLines().map((l) => l.date).filter(Boolean).sort().at(-1) || "";
+  const lastDate = allLines().map((l) => l.date).filter((d) => d && inYear(d)).sort().at(-1) || "";
   const end = lastDate && lastDate < ymd(new Date(Date.now() - 13 * 864e5)) ? lastDate : today;
   const base = new Date(end + "T12:00:00");
   const days = [];
@@ -284,7 +314,7 @@ function viewDash(v) {
         el("div", { className: "s", textContent: `sold ${r.soldTotal}` })))));
 
   v.append(el("h2", { textContent: "By month" }));
-  const months = [...new Set(allLines().map((l) => (l.date || "").slice(0, 7)).filter((m) => m.length === 7))].sort().reverse().slice(0, 12);
+  const months = [...new Set(allLines().map((l) => (l.date || "").slice(0, 7)).filter((m) => m.length === 7 && inYear(m)))].sort().reverse().slice(0, 12);
   v.append(el("div", { className: "list" }, months.map((m) => {
     const x = totalsOf(ledgerFor("m:" + m).orders);
     return el("div", { className: "row", onclick: () => (prefs.set("range", "m:" + m), (view = "sales"), render()) },
@@ -375,6 +405,35 @@ function costEditor(sku) {
   );
 }
 
+// Veeqo stock, as the computer last read it
+function viewStock(v) {
+  const bySku = new Map();
+  for (const r of ledgerFor("all", true).rows) for (const k of [r.sku, ...(r.aliases || [])]) if (k && !bySku.has(S.normSku(k))) bySku.set(S.normSku(k), r);
+  const all = Object.values(raw.stock || {});
+  if (!all.length) return v.append(el("p", { className: "muted", textContent: "No Veeqo inventory yet. Open Profit on the computer, then sync." }));
+  const out = el("div"),
+    search = searchBox("stock", "Search name, SKU or UPC");
+  const paint = () => {
+    const words = query.stock.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const rows = all.filter((x) => (words.length ? words.every((w) => `${x.title} ${x.sku} ${x.upc}`.toLowerCase().includes(w)) : x.on > 0)).sort((a, b) => b.on - a.on);
+    out.replaceChildren(
+      el("p", { className: "muted", textContent: `${all.reduce((n, x) => n + Math.max(0, x.on), 0).toLocaleString()} units on hand in Veeqo${words.length ? "" : ` · ${rows.length} products in stock (search finds the rest)`}` }),
+      el("div", { className: "list" }, rows.slice(pageNo * PAGE, pageNo * PAGE + PAGE).map((x) => {
+        const r = x.sku ? bySku.get(S.normSku(x.sku)) : null;
+        const left = r && r.bought > 0 ? r.left : null;
+        return el("div", { className: "row" },
+          el("div", { className: "t", textContent: x.title || x.sku }),
+          el("div", { className: "v", textContent: `${x.on} on hand` }),
+          el("div", { className: "s", textContent: [x.sku || "no SKU", x.avail !== x.on && `${x.avail} available`, x.inc && `${x.inc} incoming`, left != null && left !== x.on && `receipts say ${left}`].filter(Boolean).join(" · ") }),
+        );
+      })),
+      pager(rows.length, "products", true),
+    );
+  };
+  v.append(search, out);
+  paint();
+}
+
 // Items: one line per item (inventory), with profit and break-even
 function shipFor(r, m) {
   return r.per?.[m]?.shipUnit ?? r.shipAvg ?? 0;
@@ -439,7 +498,7 @@ function openItem(sku) {
   const A = ledgerFor("all");
   const r = A.rows.find((x) => x.sku === sku);
   if (!r) return toast("Item not found");
-  const cols = range === "all" ? [["All time", itemTotals(A, sku)]] : [[rangeOf(range)[2], itemTotals(ledgerFor(range), sku)], ["All time", itemTotals(A, sku)]];
+  const cols = range === "all" ? [[allName(), itemTotals(A, sku)]] : [[rangeOf(range)[2], itemTotals(ledgerFor(range), sku)], [allName(), itemTotals(A, sku)]];
   const t = el("table", { className: "kv" });
   t.append(el("tr", {}, el("td", {}), ...cols.map(([n]) => el("td", { className: "muted small", textContent: n }))));
   const line = (label, f, cls) => t.append(el("tr", { className: cls || "" }, el("td", { textContent: label }), ...cols.map(([, x]) => el("td", { textContent: f(x) }))));
@@ -831,7 +890,7 @@ function openSettings() {
         textContent: "Remove data from this phone",
         onclick: async () => {
           if (!confirm("Remove all receipts and sales from this phone? Your computer and Google Drive keep theirs; the next sync brings them back.")) return;
-          raw = { live: {}, orders: {}, sales: {}, salesLabels: {}, salesTracking: {}, salesFiles: [], salesCfg: {} };
+          raw = { live: {}, stock: {}, orders: {}, sales: {}, salesLabels: {}, salesTracking: {}, salesFiles: [], salesCfg: {} };
           await DB.del("data");
           await DB.del("base");
           prefs.set("pending", 0);

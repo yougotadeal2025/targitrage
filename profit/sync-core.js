@@ -7,7 +7,7 @@
 // changed on both sides keeps the newer edit (_mt, stamped when the change is first synced).
 (function (root) {
   const FILE = "profit-sync.json.gz";
-  const COLLS = ["orders", "sales", "salesLabels", "salesTracking", "salesFiles", "salesCfg", "live"];
+  const COLLS = ["orders", "sales", "salesLabels", "salesTracking", "salesFiles", "salesCfg", "live", "stock"];
 
   // ---------- state <-> storage ----------
   // storage keys are the extension's (without its "rr_" prefix); salesFiles is a list, kept by id
@@ -15,6 +15,7 @@
     const s = {};
     s.orders = { ...(raw.orders || {}) };
     s.live = { ...(raw.live || {}) }; // Veeqo orders read by the computer
+    s.stock = { ...(raw.stock || {}) }; // Veeqo inventory read by the computer
     s.sales = Array.isArray(raw.sales) ? Object.fromEntries(raw.sales.map((l) => [l.key, l])) : { ...(raw.sales || {}) };
     s.salesLabels = { ...(raw.salesLabels || {}) };
     s.salesTracking = { ...(raw.salesTracking || {}) };
@@ -35,6 +36,7 @@
     return {
       orders: s.orders,
       live: s.live,
+      stock: s.stock,
       sales: s.sales,
       salesLabels: s.salesLabels,
       salesTracking: s.salesTracking,
