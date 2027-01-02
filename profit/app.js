@@ -350,14 +350,15 @@ function viewSales(v) {
   for (const o of list.slice(pageNo * PAGE, pageNo * PAGE + PAGE)) {
     if (o.date !== last) ((last = o.date), box.append(el("div", { className: "day", textContent: o.date || "No date" })));
     const sale = o.items.find((i) => i.kind === "sale") || o.items[0];
+    const units = o.pending ? o.items.reduce((n, i) => n + i.qty, 0) : o.units;
     const refund = o.items.some((i) => i.kind === "refund");
     box.append(
       el(
         "div",
         { className: "row " + (o.missingCost ? "nocost" : o.profit < 0 ? "loss" : ""), onclick: () => openOrder(o) },
-        el("div", { className: "t", textContent: (o.units > 1 ? o.units + "× " : "") + (sale?.title || sale?.sku || o.orderId) }),
-        el("div", { className: "v " + (o.profit == null ? "" : o.profit < 0 ? "neg" : "pos"), textContent: o.profit == null ? "no cost" : money(o.profit) }),
-        el("div", { className: "s", textContent: `${MARKETS[o.market] || o.market} · ${money(o.sale + o.shipCharged)}${refund ? " · refunded" : ""}${o.from ? ` · ${o.from.slice(0, 4)} order (${o.from})` + (o.paid ? `, paid ${o.paid}` : ", not in a report yet") : ""}` }),
+        el("div", { className: "t", textContent: (units > 1 ? units + "× " : "") + (sale?.title || sale?.sku || o.orderId) }),
+        el("div", { className: "v " + (o.profit == null ? "" : o.profit < 0 ? "neg" : "pos"), textContent: o.pending ? "pending" : o.profit == null ? "no cost" : money(o.profit) }),
+        el("div", { className: "s", textContent: `${MARKETS[o.market] || o.market} · ${money(o.pending ? o.amount : o.sale + o.shipCharged)}${o.pending ? " · awaiting payment, not counted" : ""}${refund ? " · refunded" : ""}${o.from ? ` · ${o.from.slice(0, 4)} order (${o.from})` + (o.paid ? `, paid ${o.paid}` : ", not in a report yet") : ""}` }),
         el("div", { className: "v2 muted", textContent: o.roi != null ? pct(o.roi) + " ROI" : "" }),
       ),
     );
@@ -365,6 +366,12 @@ function viewSales(v) {
   v.append(box, pager(list.length, "orders", true));
 }
 function openOrder(o) {
+  if (o.pending)
+    return openSheet(
+      el("h3", { textContent: `${MARKETS[o.market] || o.market} ${o.orderId}` }),
+      el("p", { className: "muted", textContent: `Pending: awaiting payment. ${money(o.amount)}, not counted in sales or profit until it's paid.` }),
+      ...o.items.map((i) => el("p", { textContent: `${i.qty}× ${i.title || i.sku}` })),
+    );
   const t = el("table", { className: "kv" });
   const row = (a, b, cls) => t.append(el("tr", { className: cls || "" }, el("td", { textContent: a }), el("td", { textContent: b })));
   for (const it of o.items) row((it.kind === "refund" ? "↩ refund " : it.kind === "sale" ? `${it.qty}× ` : "fee: ") + (it.title || it.sku), money((it.sale || 0) + (it.shipCharged || 0)), it.kind === "refund" ? "sub" : "");

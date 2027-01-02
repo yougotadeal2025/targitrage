@@ -42,7 +42,7 @@
           continue;
         }
         const avg = shipAvg?.get(sku);
-        out.push({ key: `veeqo|${o.market}|${o.n}|${i}`, market: o.market, orderId: o.n, date: o.carry ? o.done || `${o.carry}-01-01` : date, sku: sku || "TITLE: " + it.title.toUpperCase(), title: it.title, qty: it.qty, revenue: Math.round(it.price * it.qty * 100) / 100, shipCharged: 0, fee: o.fee && total ? Math.round(((o.fee * it.price * it.qty) / total) * 100) / 100 : null, shipping: o.fba || avg == null ? null : Math.round(avg * it.qty * 100) / 100, fba: o.fba, status: "Live from Veeqo (estimate)", kind: "sale", live: true, ...(o.carry ? { from: date } : {}) });
+        out.push({ key: `veeqo|${o.market}|${o.n}|${i}`, market: o.market, orderId: o.n, date: o.carry ? o.done || `${o.carry}-01-01` : date, sku: sku || "TITLE: " + it.title.toUpperCase(), title: it.title, qty: it.qty, revenue: Math.round(it.price * it.qty * 100) / 100, shipCharged: 0, fee: o.fee && total ? Math.round(((o.fee * it.price * it.qty) / total) * 100) / 100 : null, shipping: o.fba || avg == null ? null : Math.round(avg * it.qty * 100) / 100, fba: o.fba, status: "Live from Veeqo (estimate)", kind: "sale", live: true, ...(o.carry ? { from: date } : {}), ...(o.status === "awaiting_payment" ? { pending: true } : {}) });
       }
     }
     return out;

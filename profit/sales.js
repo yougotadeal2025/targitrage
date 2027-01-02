@@ -371,6 +371,10 @@
   }
   // sales = the lines to count (e.g. today's); history = every line you have, used for shipping averages.
   function buildLedger({ orders, sales, labels, cfg, history }) {
+    // orders still awaiting payment are listed as pending and count nowhere until they're paid
+    const waiting = (sales || []).filter((l) => l.pending);
+    sales = (sales || []).filter((l) => !l.pending);
+    if (history) history = history.filter((l) => !l.pending);
     const c = { target: 22, basis: "roi", fixed: 0, useEff: true, skuLinks: {}, costOverride: {}, unsellable: {}, replaced: {}, ...cfg };
     c.fee = { amazon: 15, walmart: 15, ebay: 13.6, ...(cfg?.fee || {}) };
     c.orderFee = { amazon: 0, walmart: 0, ebay: 0.4, ...(cfg?.orderFee || {}) };
@@ -722,6 +726,15 @@
       }
       ordersOut.push(o);
     }
+    const pend = new Map();
+    for (const l of waiting) {
+      const k = l.market + "|" + l.orderId;
+      if (!pend.has(k)) pend.set(k, { key: k, pending: true, amount: 0, charges: false, label: null, market: mkOf(l), orderId: l.orderId, date: l.date || "", from: l.from, paid: "", status: "Pending", items: [], units: 0, sale: 0, shipCharged: 0, fees: 0, feesEstimated: false, shipping: 0, noShipInfo: false, cogs: 0, other: 0, profit: null, missingCost: false });
+      const o = pend.get(k);
+      o.amount += l.revenue || 0;
+      o.items.push({ kind: "pending", key: l.key, sku: c.skuLinks[l.sku] || l.sku, title: String(l.title || "").replace(/^TITLE: /, ""), qty: l.qty, sale: 0, shipCharged: 0, fee: 0, ship: 0, cogs: 0, cost: null, profit: null });
+    }
+    ordersOut.push(...pend.values());
     ordersOut.sort((a, b) => (b.date || "").localeCompare(a.date || "") || String(b.orderId).localeCompare(String(a.orderId)));
 
     const boughtList = [...rows.values()].filter((r) => r.bought > 0);
