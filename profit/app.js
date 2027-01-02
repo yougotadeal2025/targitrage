@@ -357,7 +357,7 @@ function viewSales(v) {
         { className: "row " + (o.missingCost ? "nocost" : o.profit < 0 ? "loss" : ""), onclick: () => openOrder(o) },
         el("div", { className: "t", textContent: (o.units > 1 ? o.units + "× " : "") + (sale?.title || sale?.sku || o.orderId) }),
         el("div", { className: "v " + (o.profit == null ? "" : o.profit < 0 ? "neg" : "pos"), textContent: o.profit == null ? "no cost" : money(o.profit) }),
-        el("div", { className: "s", textContent: `${MARKETS[o.market] || o.market} · ${money(o.sale + o.shipCharged)}${refund ? " · refunded" : ""}` }),
+        el("div", { className: "s", textContent: `${MARKETS[o.market] || o.market} · ${money(o.sale + o.shipCharged)}${refund ? " · refunded" : ""}${o.from ? ` · ${o.from.slice(0, 4)} order (${o.from})` + (o.paid ? `, paid ${o.paid}` : ", not in a report yet") : ""}` }),
         el("div", { className: "v2 muted", textContent: o.roi != null ? pct(o.roi) + " ROI" : "" }),
       ),
     );
@@ -421,10 +421,11 @@ function viewStock(v) {
       el("div", { className: "list" }, rows.slice(pageNo * PAGE, pageNo * PAGE + PAGE).map((x) => {
         const r = x.sku ? bySku.get(S.normSku(x.sku)) : null;
         const left = r && r.bought > 0 ? r.left : null;
+        const way = left == null ? 0 : Math.min(r.onWay || 0, Math.max(0, left - x.avail));
         return el("div", { className: "row" },
           el("div", { className: "t", textContent: x.title || x.sku }),
           el("div", { className: "v", textContent: `${x.on} on hand` }),
-          el("div", { className: "s", textContent: [x.sku || "no SKU", x.avail !== x.on && `${x.avail} available`, x.inc && `${x.inc} incoming`, left != null && left !== x.on && `receipts say ${left}`].filter(Boolean).join(" · ") }),
+          el("div", { className: "s", textContent: [x.sku || "no SKU", x.avail !== x.on && `${x.avail} available`, x.inc && `${x.inc} incoming`, left != null && left - way !== x.avail && `receipts say ${left - way}`, way && `+${way} on the way`].filter(Boolean).join(" · ") }),
         );
       })),
       pager(rows.length, "products", true),
@@ -459,7 +460,7 @@ function viewItems(v) {
         "div",
         { className: "row " + (r.cost == null && r.soldTotal ? "nocost" : ""), onclick: () => openItem(r.sku) },
         el("div", { className: "t", textContent: r.title || r.sku }),
-        el("div", { className: "v", textContent: `${Math.max(0, r.left ?? 0)} left` }),
+        el("div", { className: "v", textContent: `${Math.max(0, (r.left ?? 0) - (r.onWay || 0))} left` + (r.onWay ? ` · +${r.onWay} on the way` : "") }),
         el("div", { className: "s", textContent: `${r.noSku ? "no SKU" : r.sku} · paid ${r.cost == null ? "—" : money(r.cost)} · sold ${sold} ${rangeOf(range)[2]}` }),
         el("div", { className: "v2 " + ((x?.totalProfit || 0) < 0 ? "neg" : "pos"), textContent: x?.totalProfit ? money(x.totalProfit) : "" }),
       ),

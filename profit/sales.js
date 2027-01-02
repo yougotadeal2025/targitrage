@@ -279,6 +279,47 @@
     }
     return units ? money / units : null;
   }
+  // ---------- match the shelf to receipts ----------
+  // For every item with units available, set aside the latest units bought as this year's stock: available
+  // now plus what already sold this year. rows: ledger rows; items: Veeqo stock items.
+  // Units bought but not here yet: a recent order (45 days) that isn't delivered, minus what was marked
+  // received. Lost units are already left out of qty.
+  function onWayUnits(o, it, qty, now = Date.now()) {
+    if (/deliver|cancel|return|refund|picked/i.test(o.status || "")) return 0;
+    if (!(now - Date.parse(o.date || "") < 45 * 864e5)) return 0;
+    return Math.max(0, qty - (it.received || 0));
+  }
+  function matchStock(rows, items, year) {
+    const avail = new Map();
+    for (const x of items) {
+      const k = normSku(x.sku);
+      if (x.avail > 0) avail.set(k || "id:" + avail.size, (avail.get(k) || 0) + x.avail);
+    }
+    const bySku = new Map();
+    for (const r of rows) for (const k of [r.sku, ...(r.aliases || [])]) if (k && !bySku.has(normSku(k))) bySku.set(normSku(k), r);
+    const out = { marks: [], matched: 0, units: 0, short: [], none: [] };
+    const done = new Set();
+    for (const [sku, n] of avail) {
+      const r = bySku.get(sku);
+      if (!r || !r.lots?.length) { out.none.push({ sku, units: n }); continue; }
+      if (done.has(r)) continue;
+      done.add(r);
+      const have = [r.sku, ...(r.aliases || [])].reduce((t, k, i, all) => t + (all.findIndex((q) => normSku(q) === normSku(k)) === i ? avail.get(normSku(k)) || 0 : 0), 0);
+      // units still on the way aren't in Veeqo yet, but they are the newest receipts
+      let need = Math.max(0, have + (r.yearNet || 0) + r.lots.reduce((t, l) => t + (l.onWay || 0), 0));
+      const total = need;
+      for (const l of [...r.lots].sort((a, b) => b.date.localeCompare(a.date) || String(b.key).localeCompare(String(a.key)))) {
+        const take = Math.min(l.qty, need);
+        need -= take;
+        out.marks.push({ key: l.key, idx: l.idx, year, n: take });
+      }
+      out.units += total - need;
+      if (need) out.short.push({ sku: r.sku, title: r.title, missing: need });
+      else out.matched++;
+    }
+    return out;
+  }
+
   const ceil2 = (n) => Math.ceil(n * 100 - 1e-9) / 100;
 
   // Lowest price that still hits the target. basis "roi": profit >= target% of cost. "margin": profit >= target% of price.
@@ -392,7 +433,7 @@
           r.priced += qty; // all lost: the money still counts and spreads over this item's other receipts
           r.spend += line;
           r.effSpend += (costs[idx].paid ?? line / ordered) * ordered;
-          if (qty > 0) r.lots.push({ year: String(o.date || "").slice(0, 4), qty, eff: (costs[idx].paid ?? line / ordered) * ordered, list: line, forYear: it.forYear });
+          if (qty > 0) r.lots.push({ year: String(o.date || "").slice(0, 4), qty, eff: (costs[idx].paid ?? line / ordered) * ordered, list: line, forYear: it.forYear, onWay: onWayUnits(o, it, qty), key: o.key, idx, date: String(o.date || "") });
         }
       }
     }
@@ -596,9 +637,9 @@
       }
     const ordersOut = [];
     // a refund is costed like the sale it undoes
-    const yearSold = new Map();
-    for (const l of hist) if ((!l.kind || l.kind === "sale") && l.orderId && l.date) yearSold.set(normOrder(l.orderId), l.date.slice(0, 4));
-    const yearOf = (l) => (l.kind === "refund" && yearSold.get(normOrder(l.orderId))) || String(l.date || "").slice(0, 4);
+    const soldYear = new Map();
+    for (const l of hist) if ((!l.kind || l.kind === "sale") && l.orderId && l.date) soldYear.set(normOrder(l.orderId), l.date.slice(0, 4));
+    const yearOf = (l) => (l.kind === "refund" && soldYear.get(normOrder(l.orderId))) || String(l.date || "").slice(0, 4);
     for (const [k, lines] of byOrder) {
       const mk = mkOf(lines[0]);
       const grossOf = (l) => (l.revenue || 0) + (l.shipCharged || 0);
@@ -606,6 +647,9 @@
       const isCharges = lines[0].kind === "charge";
       const o = { key: k, charges: isCharges, label: labelOf[normOrder(lines[0].orderId)] || null, market: mk, orderId: lines[0].orderId, date: lines.map((l) => l.date).filter(Boolean).sort()[0] || "", status: lines[0].status || "", items: [], units: 0, sale: 0, shipCharged: 0, fees: 0, feesEstimated: false, shipping: 0, noShipInfo: false, cogs: 0, other: 0, profit: null, missingCost: false };
       const saleLines = lines.filter((l) => !l.kind || l.kind === "sale");
+      // placed in an earlier year than it counts in
+      const early = saleLines.find((l) => l.from);
+      if (early) ((o.from = early.from), (o.paid = early.live ? "" : early.date));
       const saleGross = saleLines.reduce((n, l) => n + grossOf(l), 0);
       for (const l of lines) {
         const extra = l.kind && l.kind !== "sale"; // refund, order fee, account charge: no cost of goods
@@ -681,6 +725,16 @@
     ordersOut.sort((a, b) => (b.date || "").localeCompare(a.date || "") || String(b.orderId).localeCompare(String(a.orderId)));
 
     const boughtList = [...rows.values()].filter((r) => r.bought > 0);
+    const yearNow = String(c.nowYear || new Date().getFullYear());
+    const netThisYear = new Map();
+    for (const o of ordersOut)
+      for (const i of o.items) {
+        const sku = c.skuLinks[i.sku] || i.sku;
+        let n = 0;
+        if ((i.kind === "sale" || i.kind === "replacement") && String(o.date || "").slice(0, 4) === yearNow) n = i.qty || 0;
+        else if (i.kind === "refund" && !i.unsellable && !i.notReturned && (soldYear.get(normOrder(o.orderId)) || String(o.date || "").slice(0, 4)) === yearNow) n = -(i.returned || 0);
+        if (n) netThisYear.set(sku, (netThisYear.get(sku) || 0) + n);
+      }
     const out = [];
     for (const r of rows.values()) {
       const soldTotal = MARKETS.reduce((n, mk) => n + r.sold[mk].units, 0);
@@ -705,6 +759,16 @@
         profitUnits += m.profitUnits;
         gross += m.gross;
       }
+      // Stock of an item with units set aside for this year counts only those units (plus anything bought this
+      // year) against this year's sales: what was sold before belongs to earlier stock.
+      const yearNet = netThisYear.get(r.sku) || 0;
+      let left = r.bought - soldTotal + r.returned - r.lost - r.replaced;
+      if (r.lots.some((l) => l.forYear?.[yearNow] > 0)) {
+        const marks = (l) => Object.values(l.forYear || {}).some((n) => n > 0);
+        left = r.lots.reduce((n, l) => n + Math.max(0, Math.min(l.qty, l.forYear?.[yearNow] ?? (l.year === yearNow && !marks(l) ? l.qty : 0))), 0) - yearNet;
+      }
+      const yearStock = r.lots.some((l) => l.forYear?.[yearNow] > 0);
+      const onWay = r.lots.reduce((n, l) => n + Math.min(l.onWay || 0, yearStock ? l.forYear?.[yearNow] || 0 : l.qty), 0);
       // items with year stock have different costs per year: use what the sales actually cost
       const spentOnSold = costOf.get(r.sku).marked ? r.cogsSum : cost * profitUnits;
       const roi = cost > 0 && profitUnits && spentOnSold > 0 ? totalProfit / spentOnSold : null;
@@ -722,7 +786,7 @@
       out.push({
         refs: r.refs, recovered: r2(r.recovered), hasSales: r.recLines > 0, soldTitleShow: r.soldTitle || "",
         sku: r.sku, noSku: r.noSku, orders: r.orders.size, stores: [...r.stores], listed: r.priced ? r.spend / r.priced : null, spent: r.effSpend, lostTransit: r.lostTransit || 0, aliases: [...r.aliases], title: r.title, held: heldBy.get(r.sku)?.units || 0, heldOrders: heldBy.get(r.sku)?.orders || 0, bought: r.bought, received: r.received, spend: r2(r.spend),
-        cost, costSource, soldTotal, netSold: soldTotal - r.returned, returned: r.returned, lost: r.lost, notBack: r.notBack, replaced: r.replaced, left: r.bought - soldTotal + r.returned - r.lost - r.replaced, per,
+        cost, costSource, soldTotal, netSold: soldTotal - r.returned, returned: r.returned, lost: r.lost, notBack: r.notBack, replaced: r.replaced, left, onWay, yearNet, lots: r.lots, per,
         shipAvg,
         profitPerUnit: profitUnits ? totalProfit / profitUnits : null,
         totalProfit: profitUnits ? r2(totalProfit) : null, roi, margin,
@@ -747,7 +811,7 @@
     return { rows: out, totals, orders: ordersOut, dupes };
   }
 
-  const api = { buildTracking, LABEL_FIELDS, LABEL_LABELS, detectLabelMapping, buildLabels, normOrder, parseDate, MARKETS, effFactor, unitCosts, FIELDS, LABELS, parseCSV, detectMapping, buildLines, buildLedger, yearCost, minPrice, similarity, normSku, num };
+  const api = { matchStock, buildTracking, LABEL_FIELDS, LABEL_LABELS, detectLabelMapping, buildLabels, normOrder, parseDate, MARKETS, effFactor, unitCosts, FIELDS, LABELS, parseCSV, detectMapping, buildLines, buildLedger, yearCost, minPrice, similarity, normSku, num };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SalesLib = api;
 })(typeof self !== "undefined" ? self : this);

@@ -30,7 +30,9 @@
       const date = local(o.at);
       if (!date || ids.has(o.market + "|" + S.normOrder(o.n))) continue;
       // reports go past this day and it's still missing after the wait: it never sold
-      if (through[o.market] && date < through[o.market] && today - dayNo(date) > WAIT_DAYS) continue;
+      if (!(o.carry && !/^shipped$/i.test(o.status)) && through[o.market] && date < through[o.market] && today - dayNo(date) > WAIT_DAYS) continue;
+      // Veeqo's fee is for the whole order: split it over the items by price
+      const total = o.items.reduce((t, it) => t + it.price * it.qty, 0);
       for (const [i, it] of o.items.entries()) {
         const sku = S.normSku(it.sku);
         // reports that number orders differently from Veeqo: same item, quantity and day or two
@@ -40,7 +42,7 @@
           continue;
         }
         const avg = shipAvg?.get(sku);
-        out.push({ key: `veeqo|${o.market}|${o.n}|${i}`, market: o.market, orderId: o.n, date, sku: sku || "TITLE: " + it.title.toUpperCase(), title: it.title, qty: it.qty, revenue: Math.round(it.price * it.qty * 100) / 100, shipCharged: 0, fee: null, shipping: o.fba || avg == null ? null : Math.round(avg * it.qty * 100) / 100, fba: o.fba, status: "Live from Veeqo (estimate)", kind: "sale", live: true });
+        out.push({ key: `veeqo|${o.market}|${o.n}|${i}`, market: o.market, orderId: o.n, date: o.carry ? o.done || `${o.carry}-01-01` : date, sku: sku || "TITLE: " + it.title.toUpperCase(), title: it.title, qty: it.qty, revenue: Math.round(it.price * it.qty * 100) / 100, shipCharged: 0, fee: o.fee && total ? Math.round(((o.fee * it.price * it.qty) / total) * 100) / 100 : null, shipping: o.fba || avg == null ? null : Math.round(avg * it.qty * 100) / 100, fba: o.fba, status: "Live from Veeqo (estimate)", kind: "sale", live: true, ...(o.carry ? { from: date } : {}) });
       }
     }
     return out;

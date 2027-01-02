@@ -99,14 +99,18 @@
     const { idx } = colGetter(t.headers);
     const c = {
       date: idx("transaction creation date", /date/), type: idx("type"), order: idx("order number"), sku: idx("custom label"), title: idx("item title"), qty: idx("quantity"),
-      sub: idx("item subtotal"), ship: idx("shipping and handling"), sellerTax: idx("seller collected tax"), net: idx("net amount"), desc: idx("description"), ref: idx("reference id"), item: idx("item id"), tid: idx("transaction id"),
+      sub: idx("item subtotal"), ship: idx("shipping and handling"), sellerTax: idx("seller collected tax"), net: idx("net amount"), paid: idx("payout date"), desc: idx("description"), ref: idx("reference id"), item: idx("item id"), tid: idx("transaction id"),
     };
     const out = { market: "ebay", lines: [], labels: {}, tracking: {}, summary: { rows: 0, orders: 0, refunds: 0, labels: 0, charges: 0, skipped: 0 } };
     for (const r of t.rows) {
       const type = String(r[c.type] || "").trim();
       if (!type) continue;
       const order = String(r[c.order] || "").trim().replace(/^--$/, "");
-      const date = S.parseDate(r[c.date]);
+      let date = S.parseDate(r[c.date]);
+      // paid out in a later year than it was placed: it counts in the year you were paid
+      const paidOn = c.paid >= 0 ? S.parseDate(r[c.paid]) : "";
+      let from = "";
+      if (paidOn && date && paidOn.slice(0, 4) > date.slice(0, 4)) ((from = date), (date = paidOn));
       if (!date && !order) continue; // footer lines
       out.summary.rows++;
       const net = num(r[c.net]);
@@ -133,7 +137,7 @@
         const sku = S.normSku(String(r[c.sku] || "").replace(/^--$/, ""));
         out.lines.push({
           key: keyOf("ebay", type.toLowerCase(), order, r[c.tid], r[c.item], r[c.date], net), market: "ebay", kind: refund ? "refund" : "sale", orderId: order, sku: sku || (title ? "TITLE: " + title.toUpperCase().replace(/\s+/g, " ").slice(0, 60) : "EBAY ITEM " + (r[c.item] || "")), title: title.slice(0, 140), date,
-          qty: refund ? 0 : qty, returned: refund ? qty : 0, revenue: sale, shipCharged: shipC, fee: fees, shipping: null, status: refund ? "Refund" : "", net,
+          qty: refund ? 0 : qty, returned: refund ? qty : 0, revenue: sale, shipCharged: shipC, fee: fees, shipping: null, status: refund ? "Refund" : "", net, ...(from && !refund ? { from } : {}),
         });
         refund ? out.summary.refunds++ : out.summary.orders++;
         continue;
