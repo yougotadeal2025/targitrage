@@ -212,7 +212,7 @@ function emptyState() {
     { className: "card" },
     el("h3", { textContent: "Nothing here yet" }),
     el("p", { className: "muted", textContent: prefs.get("clientId") ? "Tap the sync button at the top to bring in your receipts and sales from the extension." : "Set up sync first: you'll need the Google client ID from the setup guide." }),
-    el("button", { className: "primary", textContent: prefs.get("clientId") ? "Sync now" : "Set up sync", onclick: () => (prefs.get("clientId") ? syncNow(true) : openSettings()) }),
+    el("button", { className: "primary", textContent: linked() || prefs.get("clientId") ? "Sync now" : "Set up sync", onclick: () => (linked() || prefs.get("clientId") ? syncNow(true) : openSettings()) }),
   );
 }
 function searchBox(name, placeholder) {
@@ -815,15 +815,19 @@ async function getToken(interactive) {
     tokenClient.requestAccessToken({ prompt: prefs.get("signedInOnce") ? "" : "consent" });
   });
 }
+// the computer's sync script: nothing to sign in to
+const linked = () => prefs.get("link", null);
+const canSync = () => linked() || (token && tokenExp > Date.now() + 60e3);
 async function syncNow(interactive) {
   if (syncing) return;
-  if (!prefs.get("clientId")) return openSettings();
+  if (!linked() && !prefs.get("clientId")) return openSettings();
   syncing = true;
   paintSync("Syncing…");
   let startVer = editVer;
   try {
     const io = {
       device: "phone",
+      link: linked(),
       token: () => getToken(interactive),
       getLocal: async () => ((startVer = editVer), { ...raw }),
       async setLocal(newRaw, colls) {
@@ -854,18 +858,18 @@ async function syncNow(interactive) {
 }
 function scheduleSync() {
   clearTimeout(syncT);
-  syncT = setTimeout(() => token && tokenExp > Date.now() + 60e3 && syncNow(false), 3000);
+  syncT = setTimeout(() => canSync() && syncNow(false), 3000);
 }
 function paintSync(text) {
   const p = $("syncPill");
   const pending = prefs.get("pending", 0);
   const err = prefs.get("syncErr", "");
   p.classList.toggle("ok", !text && !pending && !err && !!prefs.get("lastSync"));
-  p.classList.toggle("err", !!err || (!!pending && !token));
+  p.classList.toggle("err", !!err || (!!pending && !canSync()));
   if (text) return (p.textContent = text);
-  if (!prefs.get("clientId")) return (p.textContent = "Set up sync");
+  if (!linked() && !prefs.get("clientId")) return (p.textContent = "Set up sync");
   if (err) return (p.textContent = "⚠ Sync");
-  const signed = token && tokenExp > Date.now() + 60e3;
+  const signed = canSync();
   if (pending) return (p.textContent = signed ? "Syncing soon" : "Tap to sync ↑");
   const last = prefs.get("lastSync");
   if (!last) return (p.textContent = "Tap to sync");
@@ -874,6 +878,17 @@ function paintSync(text) {
 }
 $("syncPill").onclick = () => (prefs.get("syncErr") ? alert(prefs.get("syncErr")) : null, syncNow(true));
 function openSettings() {
+  const code = el("input", { placeholder: linked() ? "Linked. Paste a new code to change" : "profit:…" });
+  const useCode = () => {
+    let link = null;
+    try {
+      link = JSON.parse(atob(code.value.trim().replace(/^profit:/, "")));
+    } catch {}
+    if (!link?.key || !SyncCore.isScriptUrl(link.url)) return alert("That isn't a phone code. Copy it again from the computer's Phone sync screen.");
+    prefs.set("link", link);
+    closeSheet();
+    syncNow(true);
+  };
   const id = el("input", { value: prefs.get("clientId", ""), placeholder: "1234567890-xxxx.apps.googleusercontent.com" });
   openSheet(
     el("h3", { textContent: "Sync settings" }),
@@ -881,7 +896,9 @@ function openSettings() {
     el(
       "div",
       { className: "form" },
-      el("label", { textContent: "Google client ID" }, id),
+      el("label", { textContent: "Phone code from the computer (no sign-in)" }, code),
+      el("button", { className: "primary", textContent: "Link", onclick: useCode }),
+      el("label", { textContent: "Or: Google client ID" }, id),
       el("button", {
         className: "primary",
         textContent: "Save & sign in",
@@ -916,7 +933,9 @@ function openSettings() {
 (async () => {
   await loadLocal();
   render();
-  if (prefs.get("clientId") && token) syncNow(false);
-  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && token && tokenExp > Date.now() + 60e3 && syncNow(false));
+  if (canSync()) syncNow(false);
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && canSync() && syncNow(false));
+  // linked: also pick up the computer's changes while the app stays open
+  setInterval(() => document.visibilityState === "visible" && linked() && syncNow(false), 5 * 60e3);
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 })();

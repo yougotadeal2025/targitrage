@@ -164,12 +164,61 @@
     return await r.json();
   }
 
+  // ---------- the user's own Apps Script (no Google sign-in; see apps-script.gs) ----------
+  const isScriptUrl = (u) => /^https:\/\/script\.google\.com\/(a\/)?(macros\/)?[\w./-]*\/exec$/.test(u || "");
+  async function callScript(link, body) {
+    // a plain-text POST, so the browser sends it without a CORS preflight (Apps Script can't answer one)
+    const r = await fetch(link.url, { method: "POST", body: JSON.stringify({ key: link.key, ...body }) });
+    if (!r.ok) throw new Error("Sync script: " + r.status);
+    let j;
+    try {
+      j = await r.json();
+    } catch {
+      throw new Error('The sync script didn\'t answer. Check it is deployed with access set to "Anyone".');
+    }
+    if (j.error) throw new Error("Sync script: " + j.error);
+    return j;
+  }
+  const toB64 = (u) => {
+    let s = "";
+    for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+    return btoa(s);
+  };
+  const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  function scriptRemote(link) {
+    let rev = "";
+    return {
+      async load() {
+        const j = await callScript(link, { op: "load" });
+        rev = j.rev;
+        if (!j.data) return null;
+        const doc = JSON.parse(await gunzip(fromB64(j.data)));
+        if (doc?.app !== "Targitrage-sync" || !doc.state) throw new Error("The sync sheet holds something else. Use a blank sheet.");
+        return doc;
+      },
+      async save(doc) {
+        const j = await callScript(link, { op: "save", rev, data: toB64(await gzip(JSON.stringify(doc))) });
+        if (j.conflict) throw Object.assign(new Error("changed during sync"), { retry: true });
+        rev = j.rev;
+      },
+    };
+  }
+  function driveRemote(token) {
+    let file = null;
+    return {
+      async load() {
+        file = await findFile(token);
+        return file ? await download(token, file.id) : null;
+      },
+      save: (doc) => upload(token, file?.id, doc),
+    };
+  }
+
   // ---------- one sync ----------
   // io: { token(), getLocal() -> raw, setLocal(raw, colls), getBase() -> base, setBase(base), device }
   async function syncOnce(io) {
-    const token = await io.token();
-    const file = await findFile(token);
-    const remoteDoc = file ? await download(token, file.id) : null;
+    const remote = io.link ? scriptRemote(io.link) : driveRemote(await io.token());
+    const remoteDoc = await remote.load();
     const local = toState(await io.getLocal());
     const base = (await io.getBase()) || {};
     const m = merge(local, remoteDoc ? base : {}, remoteDoc ? remoteDoc.state : null);
@@ -177,12 +226,12 @@
     let savedAt = remoteDoc?.savedAt || null;
     if (m.remoteChanged) {
       savedAt = new Date().toISOString();
-      await upload(token, file?.id, { app: "Targitrage-sync", v: 1, savedAt, by: io.device || "", state: m.state });
+      await remote.save({ app: "Targitrage-sync", v: 1, savedAt, by: io.device || "", state: m.state });
     }
     await io.setBase(m.base);
     return { ...m.counts, uploaded: m.remoteChanged, downloaded: !!remoteDoc, savedAt, records: COLLS.reduce((n, c) => n + Object.keys(m.state[c]).length, 0) };
   }
 
-  root.SyncCore = { FILE, COLLS, toState, fromState, hash, merge, gzip, gunzip, findFile, download, upload, syncOnce };
+  root.SyncCore = { isScriptUrl, FILE, COLLS, toState, fromState, hash, merge, gzip, gunzip, findFile, download, upload, syncOnce };
   if (typeof module !== "undefined") module.exports = root.SyncCore;
 })(typeof self !== "undefined" ? self : globalThis);
