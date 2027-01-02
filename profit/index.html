@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f131c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Profit</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1>Profit</h1>
+  <select id="range" aria-label="Dates"></select>
+  <button id="syncPill" class="pill" title="Sync with your computer">…</button>
+</header>
+<main id="view"></main>
+<nav id="tabs">
+  <button data-v="dash" class="on"><span>💰</span>Dashboard</button>
+  <button data-v="items"><span>📦</span>Products</button>
+  <button data-v="sales"><span>📈</span>Orders</button>
+  <button data-v="receipts"><span>🧾</span>Receipts</button>
+  <button data-v="add"><span>＋</span>Add</button>
+</nav>
+<div id="sheet" hidden><div class="sheetBox"><button id="sheetClose" aria-label="Close">✕</button><div id="sheetBody"></div></div></div>
+<div id="toast" hidden></div>
+<input type="file" id="photoIn" accept="image/*" capture="environment" hidden>
+<input type="file" id="shotIn" accept="image/*" hidden>
+<input type="file" id="reportIn" accept=".csv,.txt,.tsv" hidden>
+<script src="sales.js"></script>
+<script src="txn.js"></script>
+<script src="parser.js"></script>
+<script src="email.js"></script>
+<script src="receipt-read.js"></script>
+<script src="veeqo-lines.js"></script>
+<script src="sync-core.js"></script>
+<script src="app.js"></script>
+<script src="scan.js"></script>
+</body>
+</html>
