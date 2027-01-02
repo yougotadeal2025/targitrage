@@ -9,7 +9,22 @@
   // An order that isn't in a report yet (not shipped or paid out) stays counted this long after it was placed,
   // even when the report already has newer sales.
   const WAIT_DAYS = 14;
-  function liveLines(veeqo, reportLines, shipAvg, S, now = new Date()) {
+  function liveLines(veeqo, reportLines, shipAvg, S, now = new Date(), links = {}) {
+    // The past shipping average may be filed under the linked SKU, or (no SKU) under the title as a report
+    // writes it: single spaces and cut to 60 characters.
+    const pastShip = (sku, title) => {
+      if (!shipAvg) return undefined;
+      const names = [sku];
+      if (sku.startsWith("TITLE: ") || !sku) {
+        const t = String(title || "").toUpperCase();
+        const one = t.replace(/\s+/g, " ").trim();
+        for (const v of [t, t.slice(0, 60), one, one.slice(0, 60)]) names.push("TITLE: " + v, ("TITLE: " + v).trim());
+      }
+      for (const n of names) {
+        const a = shipAvg.get(links[n] || n);
+        if (a != null) return a;
+      }
+    };
     const today = dayNo(local(now));
     const ids = new Set(),
       through = {},
@@ -41,7 +56,7 @@
           twin.used = true;
           continue;
         }
-        const avg = shipAvg?.get(sku);
+        const avg = pastShip(sku || "TITLE: " + it.title.toUpperCase(), it.title);
         out.push({ key: `veeqo|${o.market}|${o.n}|${i}`, market: o.market, orderId: o.n, date: o.carry ? o.done || `${o.carry}-01-01` : date, sku: sku || "TITLE: " + it.title.toUpperCase(), title: it.title, qty: it.qty, revenue: Math.round(it.price * it.qty * 100) / 100, shipCharged: 0, fee: o.fee && total ? Math.round(((o.fee * it.price * it.qty) / total) * 100) / 100 : null, shipping: o.fba || avg == null ? null : Math.round(avg * it.qty * 100) / 100, fba: o.fba, status: "Live from Veeqo (estimate)", kind: "sale", live: true, ...(o.carry ? { from: date } : {}), ...(o.status === "awaiting_payment" ? { pending: true } : {}) });
       }
     }

@@ -180,7 +180,7 @@ function allLines() {
   let avg = null;
   if (Object.keys(raw.live || {}).length && report.length)
     avg = new Map(S.buildLedger({ orders: raw.orders, sales: report, labels: self.VeeqoLib.withLabelCosts({ orders: raw.live }, report, raw.salesLabels, S), cfg: cfgOf(), history: report }).rows.filter((r) => r.shipAvg != null).map((r) => [r.sku, r.shipAvg]));
-  return (linesCache = report.concat(self.VeeqoLib.liveLines({ orders: raw.live }, report, avg, S)));
+  return (linesCache = report.concat(self.VeeqoLib.liveLines({ orders: raw.live }, report, avg, S, new Date(), cfgOf().skuLinks || {})));
 }
 
 // ---------- views ----------
