@@ -6,7 +6,11 @@
     return Number.isNaN(+d) ? "" : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   };
   const dayNo = (s) => Math.round(Date.parse(s + "T12:00:00Z") / 864e5);
-  function liveLines(veeqo, reportLines, shipAvg, S) {
+  // An order that isn't in a report yet (not shipped or paid out) stays counted this long after it was placed,
+  // even when the report already has newer sales.
+  const WAIT_DAYS = 14;
+  function liveLines(veeqo, reportLines, shipAvg, S, now = new Date()) {
+    const today = dayNo(local(now));
     const ids = new Set(),
       through = {},
       loose = new Map();
@@ -25,8 +29,8 @@
       if (/cancel|refund/i.test(o.status)) continue;
       const date = local(o.at);
       if (!date || ids.has(o.market + "|" + S.normOrder(o.n))) continue;
-      // a report already covers this day and later ones exist: the order is in it (or never sold)
-      if (through[o.market] && date < through[o.market]) continue;
+      // reports go past this day and it's still missing after the wait: it never sold
+      if (through[o.market] && date < through[o.market] && today - dayNo(date) > WAIT_DAYS) continue;
       for (const [i, it] of o.items.entries()) {
         const sku = S.normSku(it.sku);
         // reports that number orders differently from Veeqo: same item, quantity and day or two
